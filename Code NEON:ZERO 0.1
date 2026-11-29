@@ -1,0 +1,1483 @@
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
+local okRec, recording = pcall(function()
+	return ChangeHistoryService:TryBeginRecording("NEON: ZERO установка фазы 2")
+ end)
+if not okRec then
+	recording = nil
+end
+
+local function folderPath(path)
+	local current = game:GetService(path[1])
+	for i = 2, #path do
+		local child = current:FindFirstChild(path[i])
+		if not child then
+			child = Instance.new("Folder")
+			child.Name = path[i]
+			child.Parent = current
+		end
+		current = child
+	end
+	return current
+end
+
+local count = 0
+local function install(path, className, name, source)
+	local parent = folderPath(path)
+	local old = parent:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+	local script = Instance.new(className)
+	script.Name = name
+	script.Source = source
+	script.Parent = parent
+	count += 1
+end
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "Config", [====[
+-- NEON: ZERO — Config
+-- Где лежит: ReplicatedStorage > Shared > Config (ModuleScript)
+-- Все числа баланса в одном месте. Меняй их здесь, а не в коде сервисов.
+-- Модуль видят и сервер, и клиент, поэтому секретов здесь не храним.
+
+local Config = {}
+
+Config.Version = "0.2.0"
+
+-- Сохранение данных игрока
+Config.Data = {
+	StoreName = "NeonZero_PlayerData_v1", -- смена имени = все игроки начнут с нуля
+	KeyPrefix = "Player_",
+	AutosaveInterval = 120, -- секунд между автосохранениями (заодно продлевает блокировку)
+	LockTimeout = 400, -- через сколько секунд чужая блокировка считается «мёртвой» (сервер упал)
+	LoadAttempts = 6, -- попыток загрузки, прежде чем кикнуть игрока
+	RetryDelay = 5, -- секунд между попытками
+	-- В Studio не ждать снятия блокировки, если прошлый тест закрылся аварийно.
+	-- Поставь false, когда захочешь проверить саму блокировку.
+	StudioIgnoreLocks = true,
+}
+
+-- Уровни и опыт
+Config.Progression = {
+	MaxLevel = 120,
+	StatPointsPerLevel = 3,
+	XPBase = 100,
+	XPExponent = 1.6,
+}
+
+-- Сколько XP нужно, чтобы перейти с уровня level на level + 1.
+-- Уровень 1 → 100 XP, уровень 10 → ~3 981 XP, уровень 50 → ~52 300 XP.
+function Config.XPToNext(level)
+	local p = Config.Progression
+	return math.floor(p.XPBase * level ^ p.XPExponent)
+end
+
+-- Экономика
+Config.Economy = {
+	StartingCredits = 500,
+	MaxCredits = 2_000_000_000, -- потолок, чтобы не было переполнения
+	MaxSingleGrant = 1_000_000, -- больше за одну операцию выдать нельзя (защита от ошибок)
+}
+
+-- Киберимпланты (используется с фазы 5)
+Config.Cyberware = {
+	BaseCapacity = 20, -- ёмкость нейронной нагрузки на уровне 1
+	MaxCapacity = 60, -- на уровне 120
+	Slots = {
+		FrontalCortex = 2,
+		OperatingSystem = 1,
+		Arms = 1,
+		Skeleton = 2,
+		NervousSystem = 2,
+		Legs = 1,
+		Integumentary = 1,
+		Eyes = 1,
+	},
+}
+
+-- Ёмкость нейронной нагрузки растёт линейно от 20 до 60
+function Config.CyberwareCapacity(level)
+	local c = Config.Cyberware
+	local maxLevel = Config.Progression.MaxLevel
+	local t = (math.clamp(level, 1, maxLevel) - 1) / (maxLevel - 1)
+	return math.floor(c.BaseCapacity + (c.MaxCapacity - c.BaseCapacity) * t)
+end
+
+-- Инструменты разработчика: работают ТОЛЬКО в Roblox Studio
+Config.Dev = {
+	Enabled = true,
+	CreditsGrant = 500,
+	XPGrant = 250,
+	SpendAmount = 100,
+}
+
+-- Шаблон нового профиля. Новые поля просто добавляй сюда:
+-- DataService сам допишет их в старые профили при загрузке.
+-- Если меняешь СМЫСЛ или тип существующего поля — нужна миграция (см. DataService).
+Config.DefaultData = {
+	Version = 1,
+
+	Level = 1,
+	XP = 0,
+	StatPoints = 0,
+	CoreStats = {
+		Body = 1, -- здоровье
+		Reflexes = 1, -- скорость, уклонение
+		Tech = 1, -- урон оружием
+		Intelligence = 1, -- хаки, энергия
+		Cool = 1, -- криты
+	},
+
+	Credits = Config.Economy.StartingCredits,
+	Sels = 0, -- лунная валюта
+	Scrap = 0, -- детали для апгрейдов
+
+	Inventory = {
+		Weapons = { "katana_neon_basic" },
+		Implants = {},
+	},
+	EquippedWeapon = "katana_neon_basic",
+	EquippedImplants = {}, -- [слот] = { id1, id2 }
+
+	Reputation = {
+		KAPRI = 0,
+		VANTEX = 0,
+		NEXORA = 0,
+		ORBITAL = 0,
+		GHOSTNET = 0,
+	},
+	Mastery = {}, -- [id оружия или импланта] = очки мастерства
+	Quests = {}, -- [id квеста] = прогресс
+	StoryFlags = {}, -- [флаг] = true
+
+	Meta = {
+		FirstJoin = 0,
+		PlayTime = 0, -- секунд в игре
+	},
+}
+
+return Config
+]====])
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "ItemDatabase", [====[
+-- NEON: ZERO — ItemDatabase
+-- Где лежит: ReplicatedStorage > Shared > ItemDatabase (ModuleScript)
+-- Справочник предметов. Сервер берёт отсюда цены и характеристики,
+-- клиент — названия и описания для интерфейса.
+-- Данные из GDD, раздел 4. В фазе 2 используются только для проверки id.
+
+local ItemDatabase = {}
+
+ItemDatabase.Rarities = {
+	Common = { Order = 1, Color = Color3.fromRGB(170, 170, 180), Name = "Обычный" },
+	Rare = { Order = 2, Color = Color3.fromRGB(60, 140, 255), Name = "Редкий" },
+	Epic = { Order = 3, Color = Color3.fromRGB(155, 92, 255), Name = "Эпический" },
+	Legendary = { Order = 4, Color = Color3.fromRGB(255, 196, 60), Name = "Легендарный" },
+	Mythic = { Order = 5, Color = Color3.fromRGB(255, 59, 59), Name = "Мифический" },
+}
+
+ItemDatabase.Implants = {
+	neural_accelerator = {
+		Name = "Neural Accelerator",
+		Slot = "NervousSystem",
+		Rarity = "Rare",
+		Capacity = 4,
+		EnergyCost = 30,
+		Cooldown = 25,
+		Price = 4500,
+		MaxUpgrade = 5,
+		Description = "4 с замедления времени для себя, +40% к скорости.",
+	},
+	phantom_arm = {
+		Name = "Phantom Arm",
+		Slot = "Arms",
+		Rarity = "Epic",
+		Capacity = 6,
+		EnergyCost = 20,
+		Cooldown = 8,
+		Price = 12000,
+		MaxUpgrade = 7,
+		Description = "Комбо из 3 ударов и рывок-захват на 15 стадов.",
+	},
+	optical_scanner = {
+		Name = "Optical Scanner",
+		Slot = "Eyes",
+		Rarity = "Common",
+		Capacity = 2,
+		EnergyCost = 10,
+		Cooldown = 12,
+		Price = 1200,
+		MaxUpgrade = 3,
+		Description = "Подсвечивает врагов, слабые места и тайники в радиусе 60.",
+	},
+	quantum_deck = {
+		Name = "Quantum Deck",
+		Slot = "OperatingSystem",
+		Rarity = "Rare",
+		Capacity = 5,
+		EnergyCost = 40,
+		Cooldown = 20,
+		Price = 6000,
+		MaxUpgrade = 5,
+		Description = "Взлом турелей, дверей и камер; оглушает врага на 2 с.",
+	},
+	gravity_module = {
+		Name = "Gravity Module",
+		Slot = "Legs",
+		Rarity = "Rare",
+		Capacity = 3,
+		EnergyCost = 15,
+		Cooldown = 3,
+		Price = 5000,
+		MaxUpgrade = 5,
+		Description = "Двойной прыжок, планирование, мягкое приземление.",
+	},
+	subdermal_plating = {
+		Name = "Subdermal Plating",
+		Slot = "Skeleton",
+		Rarity = "Common",
+		Capacity = 2,
+		EnergyCost = 0,
+		Cooldown = 0,
+		Price = 1500,
+		MaxUpgrade = 3,
+		Description = "+15% к здоровью, −10% получаемого урона.",
+	},
+}
+
+ItemDatabase.Weapons = {
+	katana_neon_basic = {
+		Name = "Неоновый секач",
+		Class = "Katana",
+		Rarity = "Common",
+		Damage = 12,
+		AttackSpeed = 1.6, -- ударов в секунду
+		Range = 7,
+		Price = 0,
+		Description = "Стартовая катана. Быстрые комбо.",
+	},
+	pistol_firefly9 = {
+		Name = "Светлячок-9",
+		Class = "Pistol",
+		Rarity = "Common",
+		Damage = 9,
+		AttackSpeed = 3,
+		Range = 120,
+		Price = 2500,
+		Description = "Лёгкий пистолет для средней дистанции.",
+	},
+}
+
+function ItemDatabase.GetImplant(id)
+	return ItemDatabase.Implants[id]
+end
+
+function ItemDatabase.GetWeapon(id)
+	return ItemDatabase.Weapons[id]
+end
+
+function ItemDatabase.Exists(id)
+	return ItemDatabase.Implants[id] ~= nil or ItemDatabase.Weapons[id] ~= nil
+end
+
+return ItemDatabase
+]====])
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "Signal", [====[
+-- NEON: ZERO — Signal
+-- Где лежит: ReplicatedStorage > Shared > Signal (ModuleScript)
+-- Простые события между модулями внутри одной стороны (сервер↔сервер или клиент↔клиент).
+-- В отличие от BindableEvent, таблицы передаются как есть, без копирования.
+--
+-- local s = Signal.new()
+-- local conn = s:Connect(function(a, b) print(a, b) end)
+-- s:Fire(1, 2)
+-- conn:Disconnect()
+
+local Signal = {}
+Signal.__index = Signal
+
+function Signal.new()
+	return setmetatable({ _handlers = {} }, Signal)
+end
+
+function Signal:Connect(fn)
+	assert(type(fn) == "function", "Signal:Connect ждёт функцию")
+	local handlers = self._handlers
+	table.insert(handlers, fn)
+
+	local connection = { Connected = true }
+	function connection.Disconnect()
+		if not connection.Connected then
+			return
+		end
+		connection.Connected = false
+		local index = table.find(handlers, fn)
+		if index then
+			table.remove(handlers, index)
+		end
+	end
+	return connection
+end
+
+function Signal:Fire(...)
+	-- Копия списка: обработчик может отключиться прямо во время вызова
+	for _, fn in ipairs(table.clone(self._handlers)) do
+		task.spawn(fn, ...)
+	end
+end
+
+return Signal
+]====])
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "Remotes", [====[
+-- NEON: ZERO — Remotes
+-- Где лежит: ReplicatedStorage > Shared > Remotes (ModuleScript)
+-- Единая точка получения RemoteEvent / RemoteFunction по имени.
+-- Сервер создаёт их сам в папке ReplicatedStorage > Remotes,
+-- клиент ждёт их появления. Вручную создавать ничего не нужно.
+--
+-- local levelUp = Remotes.Event("LevelUp")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local IS_SERVER = RunService:IsServer()
+local FOLDER_NAME = "Remotes"
+local CLIENT_TIMEOUT = 20
+
+local Remotes = {}
+
+local function getFolder()
+	local folder = ReplicatedStorage:FindFirstChild(FOLDER_NAME)
+	if folder then
+		return folder
+	end
+
+	if IS_SERVER then
+		folder = Instance.new("Folder")
+		folder.Name = FOLDER_NAME
+		folder.Parent = ReplicatedStorage
+		return folder
+	end
+
+	folder = ReplicatedStorage:WaitForChild(FOLDER_NAME, CLIENT_TIMEOUT)
+	assert(folder, "[Remotes] Папка Remotes не появилась. Сервер запустился без ошибок?")
+	return folder
+end
+
+local function getRemote(className, name)
+	local folder = getFolder()
+	local remote = folder:FindFirstChild(name)
+
+	if remote then
+		assert(remote:IsA(className), ("[Remotes] '%s' уже существует, но это не %s"):format(name, className))
+		return remote
+	end
+
+	if IS_SERVER then
+		remote = Instance.new(className)
+		remote.Name = name
+		remote.Parent = folder
+		return remote
+	end
+
+	remote = folder:WaitForChild(name, CLIENT_TIMEOUT)
+	assert(remote, ("[Remotes] %s '%s' не найден. Сервер его создаёт?"):format(className, name))
+	return remote
+end
+
+function Remotes.Event(name)
+	return getRemote("RemoteEvent", name)
+end
+
+function Remotes.Function(name)
+	return getRemote("RemoteFunction", name)
+end
+
+return Remotes
+]====])
+
+install({"ServerScriptService", "Modules"}, "ModuleScript", "RateLimiter", [====[
+-- NEON: ZERO — RateLimiter
+-- Где лежит: ServerScriptService > Modules > RateLimiter (ModuleScript)
+-- Ограничивает, как часто один игрок может дёргать RemoteEvent.
+-- Ставь его на КАЖДЫЙ Remote, который слушает сервер.
+--
+-- local limiter = RateLimiter.new(10, 1) -- не больше 10 вызовов в секунду
+-- remote.OnServerEvent:Connect(function(player, ...)
+--     if not limiter:Check(player) then return end
+--     ...
+-- end)
+
+local Players = game:GetService("Players")
+
+local RateLimiter = {}
+RateLimiter.__index = RateLimiter
+
+function RateLimiter.new(maxCalls, windowSeconds)
+	assert(type(maxCalls) == "number" and maxCalls > 0, "maxCalls должен быть > 0")
+	assert(type(windowSeconds) == "number" and windowSeconds > 0, "windowSeconds должен быть > 0")
+
+	local self = setmetatable({
+		_max = maxCalls,
+		_window = windowSeconds,
+		_buckets = {},
+	}, RateLimiter)
+
+	-- Чистим память, когда игрок уходит
+	Players.PlayerRemoving:Connect(function(player)
+		self._buckets[player] = nil
+	end)
+
+	return self
+end
+
+-- true — вызов разрешён, false — слишком часто, вызов нужно проигнорировать
+function RateLimiter:Check(player)
+	local now = os.clock()
+	local bucket = self._buckets[player]
+
+	if not bucket or now - bucket.Start >= self._window then
+		self._buckets[player] = { Start = now, Count = 1 }
+		return true
+	end
+
+	if bucket.Count >= self._max then
+		return false
+	end
+
+	bucket.Count += 1
+	return true
+end
+
+return RateLimiter
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "DataService", [====[
+-- NEON: ZERO — DataService
+-- Где лежит: ServerScriptService > Services > DataService (ModuleScript)
+--
+-- Загружает, хранит и сохраняет профиль каждого игрока.
+-- Главные правила:
+--   • Данные меняются ТОЛЬКО через DataService:Update(player, function(data) ... end).
+--   • Профиль блокируется за одним сервером (session lock). Это защищает от дюпа
+--     предметов, когда игрок быстро перезаходит или телепортируется на Луну.
+--   • Если загрузить профиль не удалось — игрока кикаем, а не пускаем с пустым
+--     профилем (иначе пустой профиль перезапишет настоящий).
+--
+-- API для других сервисов:
+--   DataService:Get(player)                -> data | nil   (только читать!)
+--   DataService:Update(player, fn)         -> true/false   (fn(data) меняет данные)
+--   DataService:WaitForData(player, sec)   -> data | nil
+--   DataService:SaveNow(player)            -> true/false
+--   DataService.ProfileLoaded:Connect(function(player, data) end)
+--   DataService.Changed:Connect(function(player, data) end)
+
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Signal = require(Shared:WaitForChild("Signal"))
+
+local DATA = Config.Data
+local IS_STUDIO = RunService:IsStudio()
+-- В Studio game.JobId пустой, поэтому придумываем свой id сервера
+local SERVER_ID = if game.JobId ~= "" then game.JobId else "studio-" .. HttpService:GenerateGUID(false)
+
+local DataService = {}
+DataService.ProfileLoaded = Signal.new() -- (player, data)
+DataService.Changed = Signal.new() -- (player, data)
+
+-- [player] = { Data, Key, Saving, Releasing, PlaytimeMark }
+local profiles = {}
+local store = nil
+local storeUnavailable = false
+
+---------------------------------------------------------------------
+-- Вспомогательные функции
+---------------------------------------------------------------------
+
+local function deepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for k, v in pairs(value) do
+		copy[k] = deepCopy(v)
+	end
+	return copy
+end
+
+local function isArray(t)
+	return next(t) == nil or #t > 0
+end
+
+-- Дописывает в профиль поля, которых в нём ещё нет (после обновлений игры).
+-- В массивы (инвентарь) не лезем, чтобы не подмешать стартовые предметы.
+local function reconcile(target, template)
+	for key, templateValue in pairs(template) do
+		local current = target[key]
+		if current == nil then
+			target[key] = deepCopy(templateValue)
+		elseif type(templateValue) == "table" and type(current) == "table" and not isArray(templateValue) then
+			reconcile(current, templateValue)
+		end
+	end
+end
+
+-- Миграции: когда меняешь смысл поля, добавь функцию и подними
+-- Config.DefaultData.Version. Пример:
+-- [1] = function(data) data.Credits = data.Money; data.Money = nil end, -- v1 -> v2
+local MIGRATIONS = {}
+
+local function migrate(data)
+	data.Version = data.Version or 1
+	while MIGRATIONS[data.Version] do
+		MIGRATIONS[data.Version](data)
+		data.Version += 1
+	end
+	return data
+end
+
+---------------------------------------------------------------------
+-- Хранилище в памяти: для Studio без доступа к API.
+-- Ничего не сохраняется между запусками — только чтобы игра работала.
+---------------------------------------------------------------------
+
+local MemoryStore = {}
+MemoryStore.__index = MemoryStore
+
+function MemoryStore.new()
+	return setmetatable({ _data = {} }, MemoryStore)
+end
+
+function MemoryStore:UpdateAsync(key, transform)
+	local result = transform(deepCopy(self._data[key]))
+	if result ~= nil then
+		self._data[key] = deepCopy(result)
+	end
+	return result
+end
+
+---------------------------------------------------------------------
+-- Синхронизация с клиентом: атрибуты игрока + leaderstats
+-- Атрибуты ставит только сервер, клиент их только читает.
+---------------------------------------------------------------------
+
+local function ensureLeaderstats(player)
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if leaderstats then
+		return leaderstats
+	end
+	leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+
+	local level = Instance.new("IntValue")
+	level.Name = "Level"
+	level.Parent = leaderstats
+
+	local credits = Instance.new("IntValue")
+	credits.Name = "Credits"
+	credits.Parent = leaderstats
+
+	leaderstats.Parent = player
+	return leaderstats
+end
+
+local function syncPlayer(player)
+	local profile = profiles[player]
+	if not profile then
+		return
+	end
+	local data = profile.Data
+	local maxLevel = Config.Progression.MaxLevel
+
+	player:SetAttribute("Level", data.Level)
+	player:SetAttribute("XP", data.XP)
+	player:SetAttribute("XPToNext", if data.Level >= maxLevel then 0 else Config.XPToNext(data.Level))
+	player:SetAttribute("StatPoints", data.StatPoints)
+	player:SetAttribute("Credits", data.Credits)
+	player:SetAttribute("Sels", data.Sels)
+	player:SetAttribute("Scrap", data.Scrap)
+
+	local leaderstats = ensureLeaderstats(player)
+	leaderstats.Level.Value = data.Level
+	leaderstats.Credits.Value = data.Credits
+end
+
+---------------------------------------------------------------------
+-- Загрузка
+---------------------------------------------------------------------
+
+-- Пытается занять профиль за этим сервером.
+-- Возвращает запись { Data, Lock } или nil + причина ("locked" / текст ошибки).
+local function tryAcquire(key)
+	local lockedByOther = false
+
+	local ok, result = pcall(function()
+		return store:UpdateAsync(key, function(old)
+			lockedByOther = false -- функция может вызываться повторно
+			local now = os.time()
+
+			if type(old) ~= "table" or type(old.Data) ~= "table" then
+				-- Новый игрок
+				old = { Data = deepCopy(Config.DefaultData) }
+				old.Data.Meta.FirstJoin = now
+			end
+
+			local lock = old.Lock
+			local ignoreLock = IS_STUDIO and DATA.StudioIgnoreLocks
+			if lock and lock.Server ~= SERVER_ID and now - (lock.Time or 0) < DATA.LockTimeout and not ignoreLock then
+				lockedByOther = true
+				return nil -- отменяем запись
+			end
+
+			old.Lock = { Server = SERVER_ID, Time = now }
+			return old
+		end)
+	end)
+
+	if not ok then
+		return nil, tostring(result)
+	end
+	if lockedByOther then
+		return nil, "профиль занят другим сервером"
+	end
+	if type(result) ~= "table" then
+		return nil, "пустой ответ хранилища"
+	end
+	return result, nil
+end
+
+local function releaseLock(key)
+	pcall(function()
+		store:UpdateAsync(key, function(old)
+			if type(old) == "table" and old.Lock and old.Lock.Server == SERVER_ID then
+				old.Lock = nil
+				return old
+			end
+			return nil
+		end)
+	end)
+end
+
+local function loadPlayer(player)
+	if storeUnavailable then
+		player:Kick("Сервис сохранений недоступен. Попробуйте зайти позже.")
+		return
+	end
+
+	local key = DATA.KeyPrefix .. player.UserId
+	local record, reason
+
+	for attempt = 1, DATA.LoadAttempts do
+		record, reason = tryAcquire(key)
+		if record then
+			break
+		end
+		warn(("[DataService] %s: загрузка %d/%d не удалась — %s"):format(
+			player.Name,
+			attempt,
+			DATA.LoadAttempts,
+			reason
+		))
+		if not player.Parent then
+			return -- игрок ушёл, пока ждали
+		end
+		if attempt < DATA.LoadAttempts then
+			task.wait(DATA.RetryDelay)
+		end
+	end
+
+	if not player.Parent then
+		-- Ушёл, пока шла последняя загрузка — освобождаем профиль
+		if record then
+			releaseLock(key)
+		end
+		return
+	end
+
+	if not record then
+		player:Kick("Не удалось загрузить профиль. Перезайдите через минуту — прогресс в безопасности.")
+		return
+	end
+
+	local data = migrate(record.Data)
+	reconcile(data, Config.DefaultData)
+
+	profiles[player] = {
+		Data = data,
+		Key = key,
+		Saving = false,
+		Releasing = false,
+		PlaytimeMark = os.clock(),
+	}
+
+	syncPlayer(player)
+	player:SetAttribute("DataLoaded", true)
+	print(("[DataService] %s: профиль загружен (уровень %d, %d кр.)"):format(player.Name, data.Level, data.Credits))
+	DataService.ProfileLoaded:Fire(player, data)
+end
+
+---------------------------------------------------------------------
+-- Сохранение
+---------------------------------------------------------------------
+
+-- release = true: финальное сохранение при выходе, снимает блокировку
+local function saveProfile(player, release)
+	local profile = profiles[player]
+	if not profile then
+		return true
+	end
+
+	if release then
+		if profile.Releasing then
+			return true -- уже сохраняем при выходе (PlayerRemoving и BindToClose одновременно)
+		end
+		profile.Releasing = true
+		-- Ждём окончания автосохранения, иначе оно может вернуть блокировку после снятия
+		local deadline = os.clock() + 10
+		while profile.Saving and os.clock() < deadline do
+			task.wait(0.1)
+		end
+	elseif profile.Saving or profile.Releasing then
+		return true
+	end
+
+	profile.Saving = true
+
+	local now = os.clock()
+	profile.Data.Meta.PlayTime += math.floor(now - profile.PlaytimeMark)
+	profile.PlaytimeMark = now
+
+	local snapshot = deepCopy(profile.Data)
+	local lostLock = false
+
+	local ok, err = pcall(function()
+		store:UpdateAsync(profile.Key, function(old)
+			lostLock = false
+			if type(old) == "table" and old.Lock and old.Lock.Server ~= SERVER_ID then
+				lostLock = true
+				return nil
+			end
+			return {
+				Data = snapshot,
+				Lock = if release then nil else { Server = SERVER_ID, Time = os.time() },
+			}
+		end)
+	end)
+
+	profile.Saving = false
+
+	if not ok then
+		warn(("[DataService] %s: ошибка сохранения — %s"):format(player.Name, tostring(err)))
+		return false
+	end
+
+	if lostLock then
+		-- Профиль забрал другой сервер. Не перезаписываем его, а выгоняем игрока отсюда.
+		warn(("[DataService] %s: профиль занят другим сервером, сохранение отменено"):format(player.Name))
+		profiles[player] = nil
+		if player.Parent then
+			player:Kick("Ваш профиль открыт на другом сервере. Перезайдите.")
+		end
+		return false
+	end
+
+	return true
+end
+
+---------------------------------------------------------------------
+-- Публичное API
+---------------------------------------------------------------------
+
+function DataService:Get(player)
+	local profile = profiles[player]
+	return profile and profile.Data
+end
+
+function DataService:IsLoaded(player)
+	return profiles[player] ~= nil
+end
+
+function DataService:WaitForData(player, timeout)
+	local deadline = os.clock() + (timeout or 30)
+	while player.Parent and not profiles[player] and os.clock() < deadline do
+		task.wait(0.1)
+	end
+	return self:Get(player)
+end
+
+-- Все изменения — только здесь. Внутри fn сначала проверки, потом изменения:
+-- если fn упадёт с ошибкой на середине, часть изменений уже применится.
+function DataService:Update(player, fn)
+	local profile = profiles[player]
+	if not profile or profile.Releasing then
+		return false
+	end
+
+	local ok, err = pcall(fn, profile.Data)
+	if not ok then
+		warn(("[DataService] %s: ошибка в Update — %s"):format(player.Name, tostring(err)))
+		return false
+	end
+
+	syncPlayer(player)
+	DataService.Changed:Fire(player, profile.Data)
+	return true
+end
+
+function DataService:SaveNow(player)
+	return saveProfile(player, false)
+end
+
+---------------------------------------------------------------------
+-- Жизненный цикл (вызывает Main)
+---------------------------------------------------------------------
+
+function DataService.Init()
+	local ok, result = pcall(function()
+		return DataStoreService:GetDataStore(DATA.StoreName)
+	end)
+
+	if ok then
+		store = result
+		if IS_STUDIO then
+			-- Проверяем, есть ли у Studio доступ к API
+			local probeOk, probeErr = pcall(function()
+				store:GetAsync("__probe")
+			end)
+			if not probeOk then
+				warn("[DataService] Нет доступа к DataStore в Studio: " .. tostring(probeErr))
+				warn("[DataService] Работаю с временным хранилищем в памяти — прогресс НЕ сохранится.")
+				warn("[DataService] Включи: Game Settings > Security > Enable Studio Access to API Services.")
+				store = MemoryStore.new()
+			end
+		end
+	elseif IS_STUDIO then
+		warn("[DataService] DataStore недоступен (место не опубликовано?): " .. tostring(result))
+		warn("[DataService] Работаю с временным хранилищем в памяти — прогресс НЕ сохранится.")
+		store = MemoryStore.new()
+	else
+		warn("[DataService] DataStore недоступен: " .. tostring(result))
+		storeUnavailable = true
+	end
+end
+
+function DataService.Start()
+	Players.PlayerAdded:Connect(loadPlayer)
+	-- Игроки, которые зашли до запуска скрипта (бывает в Studio)
+	for _, player in ipairs(Players:GetPlayers()) do
+		task.spawn(loadPlayer, player)
+	end
+
+	Players.PlayerRemoving:Connect(function(player)
+		if profiles[player] then
+			saveProfile(player, true)
+			profiles[player] = nil
+		end
+	end)
+
+	-- Сервер выключается: сохраняем всех параллельно (у Roblox есть ~30 секунд)
+	game:BindToClose(function()
+		local pending = 0
+		for player in pairs(profiles) do
+			pending += 1
+			task.spawn(function()
+				saveProfile(player, true)
+				profiles[player] = nil
+				pending -= 1
+			end)
+		end
+		local deadline = os.clock() + 25
+		while pending > 0 and os.clock() < deadline do
+			task.wait(0.1)
+		end
+	end)
+
+	-- Автосохранение: заодно продлевает блокировку профиля
+	task.spawn(function()
+		while true do
+			task.wait(DATA.AutosaveInterval)
+			for player in pairs(profiles) do
+				task.spawn(saveProfile, player, false)
+			end
+		end
+	end)
+end
+
+return DataService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "EconomyService", [====[
+-- NEON: ZERO — EconomyService
+-- Где лежит: ServerScriptService > Services > EconomyService (ModuleScript)
+--
+-- Единственное место, где начисляются и списываются кредиты и опыт.
+-- Клиент НИКОГДА не присылает суммы: другие сервисы (квесты, бой, магазины)
+-- сами решают, сколько дать, и вызывают эти функции на сервере.
+--
+-- API:
+--   EconomyService:AddCredits(player, amount, reason)   -> true/false
+--   EconomyService:SpendCredits(player, amount, reason) -> true/false
+--   EconomyService:CanAfford(player, amount)            -> true/false
+--   EconomyService:AddXP(player, amount, reason)        -> true/false
+--   EconomyService.LevelUp:Connect(function(player, newLevel, levelsGained) end)
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Signal = require(Shared:WaitForChild("Signal"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local EconomyService = {}
+EconomyService.LevelUp = Signal.new() -- (player, newLevel, levelsGained)
+
+local DataService -- подключается в Init
+local levelUpRemote -- сервер -> клиент: показать «Новый уровень»
+
+-- Целое положительное число, не NaN и не бесконечность
+local function isValidAmount(amount)
+	return type(amount) == "number"
+		and amount == amount
+		and amount > 0
+		and amount < math.huge
+		and math.floor(amount) == amount
+end
+
+function EconomyService:CanAfford(player, amount)
+	local data = DataService:Get(player)
+	return data ~= nil and isValidAmount(amount) and data.Credits >= amount
+end
+
+function EconomyService:AddCredits(player, amount, reason)
+	if not isValidAmount(amount) or amount > Config.Economy.MaxSingleGrant then
+		warn(("[Economy] Отклонено начисление %s кр. игроку %s (%s)"):format(
+			tostring(amount),
+			player.Name,
+			tostring(reason)
+		))
+		return false
+	end
+
+	return DataService:Update(player, function(data)
+		data.Credits = math.min(data.Credits + amount, Config.Economy.MaxCredits)
+	end)
+end
+
+function EconomyService:SpendCredits(player, amount, reason)
+	if not isValidAmount(amount) then
+		return false
+	end
+
+	local spent = false
+	local ok = DataService:Update(player, function(data)
+		-- Проверка и списание в одной функции, без пауз между ними:
+		-- так два одновременных запроса не потратят одни и те же деньги.
+		if data.Credits >= amount then
+			data.Credits -= amount
+			spent = true
+		end
+	end)
+
+	if ok and spent then
+		print(("[Economy] %s потратил %d кр. (%s)"):format(player.Name, amount, tostring(reason)))
+	end
+	return ok and spent
+end
+
+function EconomyService:AddXP(player, amount, reason)
+	if not isValidAmount(amount) or amount > Config.Economy.MaxSingleGrant then
+		return false
+	end
+
+	local progression = Config.Progression
+	local levelsGained = 0
+	local newLevel = 0
+
+	local ok = DataService:Update(player, function(data)
+		if data.Level >= progression.MaxLevel then
+			return
+		end
+
+		data.XP += amount
+		while data.Level < progression.MaxLevel do
+			local needed = Config.XPToNext(data.Level)
+			if data.XP < needed then
+				break
+			end
+			data.XP -= needed
+			data.Level += 1
+			data.StatPoints += progression.StatPointsPerLevel
+			levelsGained += 1
+		end
+
+		if data.Level >= progression.MaxLevel then
+			data.XP = 0
+		end
+		newLevel = data.Level
+	end)
+
+	if ok and levelsGained > 0 then
+		print(("[Economy] %s: новый уровень %d (+%d)"):format(player.Name, newLevel, levelsGained))
+		EconomyService.LevelUp:Fire(player, newLevel, levelsGained)
+		levelUpRemote:FireClient(player, newLevel, levelsGained)
+	end
+	return ok
+end
+
+function EconomyService.Init()
+	DataService = require(script.Parent.DataService)
+	levelUpRemote = Remotes.Event("LevelUp")
+end
+
+return EconomyService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "DevService", [====[
+-- NEON: ZERO — DevService
+-- Где лежит: ServerScriptService > Services > DevService (ModuleScript)
+--
+-- Команды для тестирования. Работают ТОЛЬКО в Roblox Studio:
+-- в опубликованной игре сервис ничего не создаёт и не слушает.
+-- Клавиши (см. DevController на клиенте):
+--   K — +500 кредитов    L — +250 XP
+--   J — потратить 100    H — сохранить сейчас
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+local RateLimiter = require(ServerScriptService:WaitForChild("Modules"):WaitForChild("RateLimiter"))
+
+local DevService = {}
+
+local DataService
+local EconomyService
+
+function DevService.Init()
+	DataService = require(script.Parent.DataService)
+	EconomyService = require(script.Parent.EconomyService)
+end
+
+function DevService.Start()
+	if not (RunService:IsStudio() and Config.Dev.Enabled) then
+		return
+	end
+
+	local remote = Remotes.Event("DevCommand")
+	local limiter = RateLimiter.new(5, 1)
+
+	local commands = {
+		credits = function(player)
+			EconomyService:AddCredits(player, Config.Dev.CreditsGrant, "dev")
+		end,
+		xp = function(player)
+			EconomyService:AddXP(player, Config.Dev.XPGrant, "dev")
+		end,
+		spend = function(player)
+			local ok = EconomyService:SpendCredits(player, Config.Dev.SpendAmount, "dev")
+			if not ok then
+				print(("[Dev] %s: не хватает кредитов"):format(player.Name))
+			end
+		end,
+		save = function(player)
+			local ok = DataService:SaveNow(player)
+			print(("[Dev] %s: сохранение %s"):format(player.Name, if ok then "успешно" else "НЕ удалось"))
+		end,
+	}
+
+	remote.OnServerEvent:Connect(function(player, command)
+		if type(command) ~= "string" or not limiter:Check(player) then
+			return
+		end
+		local handler = commands[command]
+		if handler then
+			handler(player)
+		end
+	end)
+
+	warn("[DevService] Режим разработчика включён (только в Studio): K L J H")
+end
+
+return DevService
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts", "Controllers"}, "ModuleScript", "HUDController", [====[
+-- NEON: ZERO — HUDController
+-- Где лежит: StarterPlayer > StarterPlayerScripts > Controllers > HUDController (ModuleScript)
+--
+-- Временный HUD для фазы 2: уровень, полоска опыта, кредиты, очки статов
+-- и всплывающее «НОВЫЙ УРОВЕНЬ». Всё берётся из атрибутов игрока,
+-- которые ставит сервер — клиент ничего не считает сам.
+-- В фазе 4 заменим на полноценный интерфейс в стиле игры.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Remotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Remotes"))
+
+local player = Players.LocalPlayer
+
+local COLORS = {
+	Background = Color3.fromHex("0B0820"),
+	Magenta = Color3.fromHex("FF2E97"),
+	Cyan = Color3.fromHex("00E5FF"),
+	Violet = Color3.fromHex("9B5CFF"),
+	Text = Color3.fromHex("EAF2FF"),
+	Muted = Color3.fromHex("C9D6E8"),
+}
+
+local HUDController = {}
+
+local ui = {}
+
+-- 1234567 -> "1 234 567"
+local function formatNumber(n)
+	local s = tostring(math.floor(n or 0))
+	local formatted = s:reverse():gsub("(%d%d%d)", "%1 "):reverse()
+	return (formatted:gsub("^%s+", ""))
+end
+
+local function makeLabel(parent, props)
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBold
+	label.TextColor3 = COLORS.Text
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	for key, value in pairs(props) do
+		label[key] = value
+	end
+	label.Parent = parent
+	return label
+end
+
+local function buildGui()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "NeonHUD"
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local panel = Instance.new("Frame")
+	panel.Name = "Panel"
+	panel.Size = UDim2.fromOffset(260, 86)
+	panel.Position = UDim2.fromOffset(16, 12)
+	panel.BackgroundColor3 = COLORS.Background
+	panel.BackgroundTransparency = 0.15
+	panel.Parent = gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = panel
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = COLORS.Magenta
+	stroke.Thickness = 1.5
+	stroke.Parent = panel
+
+	ui.Level = makeLabel(panel, {
+		Name = "Level",
+		Text = "ЗАГРУЗКА ПРОФИЛЯ...",
+		TextSize = 18,
+		TextColor3 = COLORS.Magenta,
+		Position = UDim2.fromOffset(12, 8),
+		Size = UDim2.new(1, -24, 0, 22),
+	})
+
+	local barBack = Instance.new("Frame")
+	barBack.Name = "XPBar"
+	barBack.Position = UDim2.fromOffset(12, 34)
+	barBack.Size = UDim2.new(1, -24, 0, 8)
+	barBack.BackgroundColor3 = Color3.fromRGB(40, 32, 70)
+	barBack.BorderSizePixel = 0
+	barBack.Parent = panel
+
+	ui.XPFill = Instance.new("Frame")
+	ui.XPFill.Name = "Fill"
+	ui.XPFill.Size = UDim2.fromScale(0, 1)
+	ui.XPFill.BackgroundColor3 = COLORS.Cyan
+	ui.XPFill.BorderSizePixel = 0
+	ui.XPFill.Parent = barBack
+
+	ui.XPText = makeLabel(panel, {
+		Name = "XPText",
+		Text = "",
+		TextSize = 12,
+		Font = Enum.Font.Gotham,
+		TextColor3 = COLORS.Muted,
+		Position = UDim2.fromOffset(12, 44),
+		Size = UDim2.new(1, -24, 0, 16),
+	})
+
+	ui.Credits = makeLabel(panel, {
+		Name = "Credits",
+		Text = "",
+		TextSize = 15,
+		TextColor3 = COLORS.Cyan,
+		Position = UDim2.fromOffset(12, 62),
+		Size = UDim2.new(0.6, -12, 0, 18),
+	})
+
+	ui.StatPoints = makeLabel(panel, {
+		Name = "StatPoints",
+		Text = "",
+		TextSize = 12,
+		Font = Enum.Font.Gotham,
+		TextColor3 = COLORS.Violet,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Position = UDim2.new(0.6, 0, 0, 62),
+		Size = UDim2.new(0.4, -12, 0, 18),
+	})
+
+	-- Всплывающее сообщение о новом уровне
+	ui.Toast = makeLabel(gui, {
+		Name = "LevelUpToast",
+		Text = "",
+		TextSize = 32,
+		TextColor3 = COLORS.Magenta,
+		TextStrokeColor3 = COLORS.Background,
+		TextStrokeTransparency = 0.3,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.18, 0),
+		Size = UDim2.fromOffset(500, 44),
+		TextTransparency = 1,
+	})
+
+	gui.Parent = player:WaitForChild("PlayerGui")
+end
+
+local function refresh()
+	if not player:GetAttribute("DataLoaded") then
+		return
+	end
+
+	local level = player:GetAttribute("Level") or 1
+	local xp = player:GetAttribute("XP") or 0
+	local xpToNext = player:GetAttribute("XPToNext") or 0
+	local credits = player:GetAttribute("Credits") or 0
+	local statPoints = player:GetAttribute("StatPoints") or 0
+
+	ui.Level.Text = ("УРОВЕНЬ %d"):format(level)
+
+	if xpToNext > 0 then
+		ui.XPFill.Size = UDim2.fromScale(math.clamp(xp / xpToNext, 0, 1), 1)
+		ui.XPText.Text = ("%s / %s XP"):format(formatNumber(xp), formatNumber(xpToNext))
+	else
+		ui.XPFill.Size = UDim2.fromScale(1, 1)
+		ui.XPText.Text = "МАКСИМАЛЬНЫЙ УРОВЕНЬ"
+	end
+
+	ui.Credits.Text = formatNumber(credits) .. " кр."
+	ui.StatPoints.Text = if statPoints > 0 then ("+%d очк. статов"):format(statPoints) else ""
+end
+
+local function showLevelUp(newLevel)
+	ui.Toast.Text = ("НОВЫЙ УРОВЕНЬ — %d"):format(newLevel)
+	ui.Toast.TextTransparency = 0
+	ui.Toast.TextStrokeTransparency = 0.3
+	task.delay(1.8, function()
+		TweenService:Create(ui.Toast, TweenInfo.new(0.6), {
+			TextTransparency = 1,
+			TextStrokeTransparency = 1,
+		}):Play()
+	end)
+end
+
+function HUDController.Start()
+	buildGui()
+	refresh()
+
+	-- Любой атрибут поменялся (сервер обновил данные) — перерисовать
+	player.AttributeChanged:Connect(refresh)
+
+	Remotes.Event("LevelUp").OnClientEvent:Connect(function(newLevel)
+		if type(newLevel) == "number" then
+			showLevelUp(newLevel)
+		end
+	end)
+end
+
+return HUDController
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts", "Controllers"}, "ModuleScript", "DevController", [====[
+-- NEON: ZERO — DevController
+-- Где лежит: StarterPlayer > StarterPlayerScripts > Controllers > DevController (ModuleScript)
+--
+-- Горячие клавиши для тестов. Работают только в Roblox Studio.
+-- F-клавиши не используем: их перехватывает сама Studio (F5, F8) и консоль (F9).
+-- Клиент лишь называет команду — сколько дать, решает сервер (DevService).
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local DevController = {}
+
+local KEYS = {
+	[Enum.KeyCode.K] = "credits",
+	[Enum.KeyCode.L] = "xp",
+	[Enum.KeyCode.J] = "spend",
+	[Enum.KeyCode.H] = "save",
+}
+
+function DevController.Start()
+	if not RunService:IsStudio() then
+		return
+	end
+
+	local Remotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Remotes"))
+	local remote = Remotes.Event("DevCommand")
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then
+			return
+		end
+		local command = KEYS[input.KeyCode]
+		if command then
+			remote:FireServer(command)
+		end
+	end)
+
+	print("[Dev] K +кредиты · L +XP · J потратить · H сохранить")
+end
+
+return DevController
+]====])
+
+install({"ServerScriptService"}, "Script", "Main", [====[
+-- NEON: ZERO — Main (сервер)
+-- Где лежит: ServerScriptService > Main (Script)
+--
+-- Единственный серверный Script. Запускает все сервисы по порядку:
+--   1) require всех модулей
+--   2) Init() у каждого — подключиться друг к другу, создать Remotes
+--   3) Start() у каждого — начать работу (слушать игроков, циклы)
+-- Новый сервис: положи ModuleScript в папку Services и добавь имя в ORDER.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local ServicesFolder = ServerScriptService:WaitForChild("Services")
+
+-- Порядок важен: DataService первым, остальные от него зависят
+local ORDER = {
+	"DataService",
+	"EconomyService",
+	"DevService",
+}
+
+local services = {}
+
+for _, name in ipairs(ORDER) do
+	local module = ServicesFolder:FindFirstChild(name)
+	if not module then
+		warn(("[Main] Сервис %s не найден в ServerScriptService.Services"):format(name))
+		continue
+	end
+	local ok, result = pcall(require, module)
+	if ok then
+		services[name] = result
+	else
+		warn(("[Main] Ошибка загрузки %s: %s"):format(name, tostring(result)))
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local service = services[name]
+	if service and service.Init then
+		local ok, err = pcall(service.Init)
+		if not ok then
+			warn(("[Main] %s.Init упал: %s"):format(name, tostring(err)))
+		end
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local service = services[name]
+	if service and service.Start then
+		task.spawn(function()
+			local ok, err = pcall(service.Start)
+			if not ok then
+				warn(("[Main] %s.Start упал: %s"):format(name, tostring(err)))
+			end
+		end)
+	end
+end
+
+print(("[NEON: ZERO] Сервер запущен, версия %s"):format(Config.Version))
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts"}, "LocalScript", "ClientMain", [====[
+-- NEON: ZERO — ClientMain (клиент)
+-- Где лежит: StarterPlayer > StarterPlayerScripts > ClientMain (LocalScript)
+--
+-- Единственный LocalScript. Запускает контроллеры из папки Controllers
+-- (лежит рядом, в StarterPlayerScripts) так же, как Main запускает сервисы:
+-- сначала Init() у всех, потом Start().
+
+local controllersFolder = script.Parent:WaitForChild("Controllers")
+
+local ORDER = {
+	"HUDController",
+	"DevController",
+}
+
+local controllers = {}
+
+for _, name in ipairs(ORDER) do
+	local module = controllersFolder:WaitForChild(name, 10)
+	if not module then
+		warn(("[ClientMain] Контроллер %s не найден"):format(name))
+		continue
+	end
+	local ok, result = pcall(require, module)
+	if ok then
+		controllers[name] = result
+	else
+		warn(("[ClientMain] Ошибка загрузки %s: %s"):format(name, tostring(result)))
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local controller = controllers[name]
+	if controller and controller.Init then
+		local ok, err = pcall(controller.Init)
+		if not ok then
+			warn(("[ClientMain] %s.Init упал: %s"):format(name, tostring(err)))
+		end
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local controller = controllers[name]
+	if controller and controller.Start then
+		task.spawn(function()
+			local ok, err = pcall(controller.Start)
+			if not ok then
+				warn(("[ClientMain] %s.Start упал: %s"):format(name, tostring(err)))
+			end
+		end)
+	end
+end
+]====])
+
+
+if recording then
+	pcall(function()
+		ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
+	end)
+end
+print(("[NEON: ZERO] Установлено скриптов: %d. Нажми Play, чтобы проверить."):format(count))
