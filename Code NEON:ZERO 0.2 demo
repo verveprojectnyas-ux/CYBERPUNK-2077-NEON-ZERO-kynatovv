@@ -1,0 +1,3384 @@
+if game:GetService("RunService"):IsRunning() then
+	error("Сначала останови игру (красный квадрат Stop), потом запусти установщик ещё раз.")
+end
+
+local ChangeHistoryService = game:GetService("ChangeHistoryService")
+local okRec, recording = pcall(function()
+	return ChangeHistoryService:TryBeginRecording("NEON: ZERO установка демо")
+end)
+if not okRec then
+	recording = nil
+end
+
+local function folderPath(path)
+	local current = game:GetService(path[1])
+	for i = 2, #path do
+		local child = current:FindFirstChild(path[i])
+		if not child then
+			child = Instance.new("Folder")
+			child.Name = path[i]
+			child.Parent = current
+		end
+		current = child
+	end
+	return current
+end
+
+local count = 0
+local function install(path, className, name, source)
+	local parent = folderPath(path)
+	local old = parent:FindFirstChild(name)
+	if old then
+		old:Destroy()
+	end
+	local script = Instance.new(className)
+	script.Name = name
+	script.Source = source
+	script.Parent = parent
+	count += 1
+end
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "Config", [====[
+-- NEON: ZERO — Config
+-- Где лежит: ReplicatedStorage > Shared > Config (ModuleScript)
+-- Все числа баланса в одном месте. Меняй их здесь, а не в коде сервисов.
+-- Модуль видят и сервер, и клиент, поэтому секретов здесь не храним.
+
+local Config = {}
+
+Config.Version = "0.3.0-demo"
+
+-- Сохранение данных игрока
+Config.Data = {
+	StoreName = "NeonZero_PlayerData_v1", -- смена имени = все игроки начнут с нуля
+	KeyPrefix = "Player_",
+	AutosaveInterval = 120, -- секунд между автосохранениями (заодно продлевает блокировку)
+	LockTimeout = 400, -- через сколько секунд чужая блокировка считается «мёртвой» (сервер упал)
+	LoadAttempts = 6, -- попыток загрузки, прежде чем кикнуть игрока
+	RetryDelay = 5, -- секунд между попытками
+	-- В Studio не ждать снятия блокировки, если прошлый тест закрылся аварийно.
+	-- Поставь false, когда захочешь проверить саму блокировку.
+	StudioIgnoreLocks = true,
+}
+
+-- Уровни и опыт
+Config.Progression = {
+	MaxLevel = 120,
+	StatPointsPerLevel = 3,
+	XPBase = 100,
+	XPExponent = 1.6,
+}
+
+-- Сколько XP нужно, чтобы перейти с уровня level на level + 1.
+-- Уровень 1 → 100 XP, уровень 10 → ~3 981 XP, уровень 50 → ~52 300 XP.
+function Config.XPToNext(level)
+	local p = Config.Progression
+	return math.floor(p.XPBase * level ^ p.XPExponent)
+end
+
+-- Экономика
+Config.Economy = {
+	StartingCredits = 500,
+	MaxCredits = 2_000_000_000, -- потолок, чтобы не было переполнения
+	MaxSingleGrant = 1_000_000, -- больше за одну операцию выдать нельзя (защита от ошибок)
+}
+
+-- Киберимпланты (используется с фазы 5)
+Config.Cyberware = {
+	BaseCapacity = 20, -- ёмкость нейронной нагрузки на уровне 1
+	MaxCapacity = 60, -- на уровне 120
+	Slots = {
+		FrontalCortex = 2,
+		OperatingSystem = 1,
+		Arms = 1,
+		Skeleton = 2,
+		NervousSystem = 2,
+		Legs = 1,
+		Integumentary = 1,
+		Eyes = 1,
+	},
+}
+
+-- Ёмкость нейронной нагрузки растёт линейно от 20 до 60
+function Config.CyberwareCapacity(level)
+	local c = Config.Cyberware
+	local maxLevel = Config.Progression.MaxLevel
+	local t = (math.clamp(level, 1, maxLevel) - 1) / (maxLevel - 1)
+	return math.floor(c.BaseCapacity + (c.MaxCapacity - c.BaseCapacity) * t)
+end
+
+-- Бой
+Config.Combat = {
+	ComboWindow = 0.9, -- сек: если ударить раньше, продолжится комбо
+	ComboMultipliers = { 1, 1.15, 1.6 }, -- урон 1-го, 2-го и 3-го удара
+	ComboRangeBonus = { 0, 0, 2 }, -- финальный удар бьёт дальше
+	ComboConeDot = { 0.35, 0.35, -0.2 }, -- ширина сектора удара (меньше = шире)
+	FinisherKnockback = 45, -- отбрасывание от 3-го удара
+	TechDamageBonus = 0.02, -- +2% урона за каждое очко «Техники»
+	BaseCritChance = 0.05,
+	CritPerCool = 0.01, -- +1% шанса крита за очко «Хладнокровия»
+	CritMultiplier = 1.5,
+	BaseHealth = 100,
+	HealthPerBody = 10, -- +10 здоровья за очко «Тела»
+	DashCooldown = 1.0,
+	DashSpeed = 75,
+	DashDuration = 0.18,
+}
+
+-- Враги (используются NPCService). Цвета — в RGB.
+Config.Enemies = {
+	rusty_dog = {
+		Name = "Ржавый пёс",
+		Level = 2,
+		Health = 60,
+		Damage = 8,
+		AttackRange = 5,
+		AttackCooldown = 1.4,
+		Windup = 0.35, -- сек между «замахом» (красная вспышка) и ударом: время увернуться
+		WalkSpeed = 9,
+		ChaseSpeed = 15,
+		AggroRange = 38,
+		LeashRange = 70, -- дальше от точки появления не уходит
+		WanderRadius = 12,
+		Credits = 25,
+		XP = 35,
+		RespawnTime = 12,
+		Scale = 1,
+		SkinColor = Color3.fromRGB(176, 132, 104),
+		BodyColor = Color3.fromRGB(70, 44, 34),
+		LimbColor = Color3.fromRGB(150, 78, 40),
+		EyeColor = Color3.fromRGB(255, 59, 59),
+	},
+	rusty_brute = {
+		Name = "Ржавый громила",
+		Level = 5,
+		Health = 160,
+		Damage = 16,
+		AttackRange = 6,
+		AttackCooldown = 2.0,
+		Windup = 0.55,
+		WalkSpeed = 7,
+		ChaseSpeed = 12,
+		AggroRange = 32,
+		LeashRange = 60,
+		WanderRadius = 8,
+		Credits = 70,
+		XP = 90,
+		RespawnTime = 20,
+		Scale = 1.3,
+		SkinColor = Color3.fromRGB(150, 110, 90),
+		BodyColor = Color3.fromRGB(40, 38, 44),
+		LimbColor = Color3.fromRGB(110, 60, 35),
+		EyeColor = Color3.fromRGB(255, 140, 0),
+	},
+}
+
+-- Инструменты разработчика: работают ТОЛЬКО в Roblox Studio
+Config.Dev = {
+	Enabled = true,
+	CreditsGrant = 500,
+	XPGrant = 250,
+	SpendAmount = 100,
+}
+
+-- Шаблон нового профиля. Новые поля просто добавляй сюда:
+-- DataService сам допишет их в старые профили при загрузке.
+-- Если меняешь СМЫСЛ или тип существующего поля — нужна миграция (см. DataService).
+Config.DefaultData = {
+	Version = 1,
+
+	Level = 1,
+	XP = 0,
+	StatPoints = 0,
+	CoreStats = {
+		Body = 1, -- здоровье
+		Reflexes = 1, -- скорость, уклонение
+		Tech = 1, -- урон оружием
+		Intelligence = 1, -- хаки, энергия
+		Cool = 1, -- криты
+	},
+
+	Credits = Config.Economy.StartingCredits,
+	Sels = 0, -- лунная валюта
+	Scrap = 0, -- детали для апгрейдов
+
+	Inventory = {
+		Weapons = { "katana_neon_basic" },
+		Implants = {},
+	},
+	EquippedWeapon = "katana_neon_basic",
+	EquippedImplants = {}, -- [слот] = { id1, id2 }
+
+	Reputation = {
+		KAPRI = 0,
+		VANTEX = 0,
+		NEXORA = 0,
+		ORBITAL = 0,
+		GHOSTNET = 0,
+	},
+	Mastery = {}, -- [id оружия или импланта] = очки мастерства
+	Quests = {}, -- [id квеста] = прогресс
+	StoryFlags = {}, -- [флаг] = true
+
+	Meta = {
+		FirstJoin = 0,
+		PlayTime = 0, -- секунд в игре
+	},
+}
+
+return Config
+]====])
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "ItemDatabase", [====[
+-- NEON: ZERO — ItemDatabase
+-- Где лежит: ReplicatedStorage > Shared > ItemDatabase (ModuleScript)
+-- Справочник предметов. Сервер берёт отсюда цены и характеристики,
+-- клиент — названия и описания для интерфейса.
+-- Данные из GDD, раздел 4. В фазе 2 используются только для проверки id.
+
+local ItemDatabase = {}
+
+ItemDatabase.Rarities = {
+	Common = { Order = 1, Color = Color3.fromRGB(170, 170, 180), Name = "Обычный" },
+	Rare = { Order = 2, Color = Color3.fromRGB(60, 140, 255), Name = "Редкий" },
+	Epic = { Order = 3, Color = Color3.fromRGB(155, 92, 255), Name = "Эпический" },
+	Legendary = { Order = 4, Color = Color3.fromRGB(255, 196, 60), Name = "Легендарный" },
+	Mythic = { Order = 5, Color = Color3.fromRGB(255, 59, 59), Name = "Мифический" },
+}
+
+ItemDatabase.Implants = {
+	neural_accelerator = {
+		Name = "Neural Accelerator",
+		Slot = "NervousSystem",
+		Rarity = "Rare",
+		Capacity = 4,
+		EnergyCost = 30,
+		Cooldown = 25,
+		Price = 4500,
+		MaxUpgrade = 5,
+		Description = "4 с замедления времени для себя, +40% к скорости.",
+	},
+	phantom_arm = {
+		Name = "Phantom Arm",
+		Slot = "Arms",
+		Rarity = "Epic",
+		Capacity = 6,
+		EnergyCost = 20,
+		Cooldown = 8,
+		Price = 12000,
+		MaxUpgrade = 7,
+		Description = "Комбо из 3 ударов и рывок-захват на 15 стадов.",
+	},
+	optical_scanner = {
+		Name = "Optical Scanner",
+		Slot = "Eyes",
+		Rarity = "Common",
+		Capacity = 2,
+		EnergyCost = 10,
+		Cooldown = 12,
+		Price = 1200,
+		MaxUpgrade = 3,
+		Description = "Подсвечивает врагов, слабые места и тайники в радиусе 60.",
+	},
+	quantum_deck = {
+		Name = "Quantum Deck",
+		Slot = "OperatingSystem",
+		Rarity = "Rare",
+		Capacity = 5,
+		EnergyCost = 40,
+		Cooldown = 20,
+		Price = 6000,
+		MaxUpgrade = 5,
+		Description = "Взлом турелей, дверей и камер; оглушает врага на 2 с.",
+	},
+	gravity_module = {
+		Name = "Gravity Module",
+		Slot = "Legs",
+		Rarity = "Rare",
+		Capacity = 3,
+		EnergyCost = 15,
+		Cooldown = 3,
+		Price = 5000,
+		MaxUpgrade = 5,
+		Description = "Двойной прыжок, планирование, мягкое приземление.",
+	},
+	subdermal_plating = {
+		Name = "Subdermal Plating",
+		Slot = "Skeleton",
+		Rarity = "Common",
+		Capacity = 2,
+		EnergyCost = 0,
+		Cooldown = 0,
+		Price = 1500,
+		MaxUpgrade = 3,
+		Description = "+15% к здоровью, −10% получаемого урона.",
+	},
+}
+
+ItemDatabase.Weapons = {
+	katana_neon_basic = {
+		Name = "Неоновый секач",
+		Class = "Katana",
+		Rarity = "Common",
+		Damage = 12,
+		AttackSpeed = 1.6, -- ударов в секунду
+		Range = 7,
+		Price = 0,
+		Description = "Стартовая катана. Быстрые комбо.",
+	},
+	pistol_firefly9 = {
+		Name = "Светлячок-9",
+		Class = "Pistol",
+		Rarity = "Common",
+		Damage = 9,
+		AttackSpeed = 3,
+		Range = 120,
+		Price = 2500,
+		Description = "Лёгкий пистолет для средней дистанции.",
+	},
+}
+
+function ItemDatabase.GetImplant(id)
+	return ItemDatabase.Implants[id]
+end
+
+function ItemDatabase.GetWeapon(id)
+	return ItemDatabase.Weapons[id]
+end
+
+function ItemDatabase.Exists(id)
+	return ItemDatabase.Implants[id] ~= nil or ItemDatabase.Weapons[id] ~= nil
+end
+
+return ItemDatabase
+]====])
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "Signal", [====[
+-- NEON: ZERO — Signal
+-- Где лежит: ReplicatedStorage > Shared > Signal (ModuleScript)
+-- Простые события между модулями внутри одной стороны (сервер↔сервер или клиент↔клиент).
+-- В отличие от BindableEvent, таблицы передаются как есть, без копирования.
+--
+-- local s = Signal.new()
+-- local conn = s:Connect(function(a, b) print(a, b) end)
+-- s:Fire(1, 2)
+-- conn:Disconnect()
+
+local Signal = {}
+Signal.__index = Signal
+
+function Signal.new()
+	return setmetatable({ _handlers = {} }, Signal)
+end
+
+function Signal:Connect(fn)
+	assert(type(fn) == "function", "Signal:Connect ждёт функцию")
+	local handlers = self._handlers
+	table.insert(handlers, fn)
+
+	local connection = { Connected = true }
+	function connection.Disconnect()
+		if not connection.Connected then
+			return
+		end
+		connection.Connected = false
+		local index = table.find(handlers, fn)
+		if index then
+			table.remove(handlers, index)
+		end
+	end
+	return connection
+end
+
+function Signal:Fire(...)
+	-- Копия списка: обработчик может отключиться прямо во время вызова
+	for _, fn in ipairs(table.clone(self._handlers)) do
+		task.spawn(fn, ...)
+	end
+end
+
+return Signal
+]====])
+
+install({"ReplicatedStorage", "Shared"}, "ModuleScript", "Remotes", [====[
+-- NEON: ZERO — Remotes
+-- Где лежит: ReplicatedStorage > Shared > Remotes (ModuleScript)
+-- Единая точка получения RemoteEvent / RemoteFunction по имени.
+-- Сервер создаёт их сам в папке ReplicatedStorage > Remotes,
+-- клиент ждёт их появления. Вручную создавать ничего не нужно.
+--
+-- local levelUp = Remotes.Event("LevelUp")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local IS_SERVER = RunService:IsServer()
+local FOLDER_NAME = "Remotes"
+local CLIENT_TIMEOUT = 20
+
+local Remotes = {}
+
+local function getFolder()
+	local folder = ReplicatedStorage:FindFirstChild(FOLDER_NAME)
+	if folder then
+		return folder
+	end
+
+	if IS_SERVER then
+		folder = Instance.new("Folder")
+		folder.Name = FOLDER_NAME
+		folder.Parent = ReplicatedStorage
+		return folder
+	end
+
+	folder = ReplicatedStorage:WaitForChild(FOLDER_NAME, CLIENT_TIMEOUT)
+	assert(folder, "[Remotes] Папка Remotes не появилась. Сервер запустился без ошибок?")
+	return folder
+end
+
+local function getRemote(className, name)
+	local folder = getFolder()
+	local remote = folder:FindFirstChild(name)
+
+	if remote then
+		assert(remote:IsA(className), ("[Remotes] '%s' уже существует, но это не %s"):format(name, className))
+		return remote
+	end
+
+	if IS_SERVER then
+		remote = Instance.new(className)
+		remote.Name = name
+		remote.Parent = folder
+		return remote
+	end
+
+	remote = folder:WaitForChild(name, CLIENT_TIMEOUT)
+	assert(remote, ("[Remotes] %s '%s' не найден. Сервер его создаёт?"):format(className, name))
+	return remote
+end
+
+function Remotes.Event(name)
+	return getRemote("RemoteEvent", name)
+end
+
+function Remotes.Function(name)
+	return getRemote("RemoteFunction", name)
+end
+
+return Remotes
+]====])
+
+install({"ServerScriptService", "Modules"}, "ModuleScript", "RateLimiter", [====[
+-- NEON: ZERO — RateLimiter
+-- Где лежит: ServerScriptService > Modules > RateLimiter (ModuleScript)
+-- Ограничивает, как часто один игрок может дёргать RemoteEvent.
+-- Ставь его на КАЖДЫЙ Remote, который слушает сервер.
+--
+-- local limiter = RateLimiter.new(10, 1) -- не больше 10 вызовов в секунду
+-- remote.OnServerEvent:Connect(function(player, ...)
+--     if not limiter:Check(player) then return end
+--     ...
+-- end)
+
+local Players = game:GetService("Players")
+
+local RateLimiter = {}
+RateLimiter.__index = RateLimiter
+
+function RateLimiter.new(maxCalls, windowSeconds)
+	assert(type(maxCalls) == "number" and maxCalls > 0, "maxCalls должен быть > 0")
+	assert(type(windowSeconds) == "number" and windowSeconds > 0, "windowSeconds должен быть > 0")
+
+	local self = setmetatable({
+		_max = maxCalls,
+		_window = windowSeconds,
+		_buckets = {},
+	}, RateLimiter)
+
+	-- Чистим память, когда игрок уходит
+	Players.PlayerRemoving:Connect(function(player)
+		self._buckets[player] = nil
+	end)
+
+	return self
+end
+
+-- true — вызов разрешён, false — слишком часто, вызов нужно проигнорировать
+function RateLimiter:Check(player)
+	local now = os.clock()
+	local bucket = self._buckets[player]
+
+	if not bucket or now - bucket.Start >= self._window then
+		self._buckets[player] = { Start = now, Count = 1 }
+		return true
+	end
+
+	if bucket.Count >= self._max then
+		return false
+	end
+
+	bucket.Count += 1
+	return true
+end
+
+return RateLimiter
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "DataService", [====[
+-- NEON: ZERO — DataService
+-- Где лежит: ServerScriptService > Services > DataService (ModuleScript)
+--
+-- Загружает, хранит и сохраняет профиль каждого игрока.
+-- Главные правила:
+--   • Данные меняются ТОЛЬКО через DataService:Update(player, function(data) ... end).
+--   • Профиль блокируется за одним сервером (session lock). Это защищает от дюпа
+--     предметов, когда игрок быстро перезаходит или телепортируется на Луну.
+--   • Если загрузить профиль не удалось — игрока кикаем, а не пускаем с пустым
+--     профилем (иначе пустой профиль перезапишет настоящий).
+--
+-- API для других сервисов:
+--   DataService:Get(player)                -> data | nil   (только читать!)
+--   DataService:Update(player, fn)         -> true/false   (fn(data) меняет данные)
+--   DataService:WaitForData(player, sec)   -> data | nil
+--   DataService:SaveNow(player)            -> true/false
+--   DataService.ProfileLoaded:Connect(function(player, data) end)
+--   DataService.Changed:Connect(function(player, data) end)
+
+local Players = game:GetService("Players")
+local DataStoreService = game:GetService("DataStoreService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Signal = require(Shared:WaitForChild("Signal"))
+
+local DATA = Config.Data
+local IS_STUDIO = RunService:IsStudio()
+-- В Studio game.JobId пустой, поэтому придумываем свой id сервера
+local SERVER_ID = if game.JobId ~= "" then game.JobId else "studio-" .. HttpService:GenerateGUID(false)
+
+local DataService = {}
+DataService.ProfileLoaded = Signal.new() -- (player, data)
+DataService.Changed = Signal.new() -- (player, data)
+
+-- [player] = { Data, Key, Saving, Releasing, PlaytimeMark }
+local profiles = {}
+local store = nil
+local storeUnavailable = false
+
+---------------------------------------------------------------------
+-- Вспомогательные функции
+---------------------------------------------------------------------
+
+local function deepCopy(value)
+	if type(value) ~= "table" then
+		return value
+	end
+	local copy = {}
+	for k, v in pairs(value) do
+		copy[k] = deepCopy(v)
+	end
+	return copy
+end
+
+local function isArray(t)
+	return next(t) == nil or #t > 0
+end
+
+-- Дописывает в профиль поля, которых в нём ещё нет (после обновлений игры).
+-- В массивы (инвентарь) не лезем, чтобы не подмешать стартовые предметы.
+local function reconcile(target, template)
+	for key, templateValue in pairs(template) do
+		local current = target[key]
+		if current == nil then
+			target[key] = deepCopy(templateValue)
+		elseif type(templateValue) == "table" and type(current) == "table" and not isArray(templateValue) then
+			reconcile(current, templateValue)
+		end
+	end
+end
+
+-- Миграции: когда меняешь смысл поля, добавь функцию и подними
+-- Config.DefaultData.Version. Пример:
+-- [1] = function(data) data.Credits = data.Money; data.Money = nil end, -- v1 -> v2
+local MIGRATIONS = {}
+
+local function migrate(data)
+	data.Version = data.Version or 1
+	while MIGRATIONS[data.Version] do
+		MIGRATIONS[data.Version](data)
+		data.Version += 1
+	end
+	return data
+end
+
+---------------------------------------------------------------------
+-- Хранилище в памяти: для Studio без доступа к API.
+-- Ничего не сохраняется между запусками — только чтобы игра работала.
+---------------------------------------------------------------------
+
+local MemoryStore = {}
+MemoryStore.__index = MemoryStore
+
+function MemoryStore.new()
+	return setmetatable({ _data = {} }, MemoryStore)
+end
+
+function MemoryStore:UpdateAsync(key, transform)
+	local result = transform(deepCopy(self._data[key]))
+	if result ~= nil then
+		self._data[key] = deepCopy(result)
+	end
+	return result
+end
+
+---------------------------------------------------------------------
+-- Синхронизация с клиентом: атрибуты игрока + leaderstats
+-- Атрибуты ставит только сервер, клиент их только читает.
+---------------------------------------------------------------------
+
+local function ensureLeaderstats(player)
+	local leaderstats = player:FindFirstChild("leaderstats")
+	if leaderstats then
+		return leaderstats
+	end
+	leaderstats = Instance.new("Folder")
+	leaderstats.Name = "leaderstats"
+
+	local level = Instance.new("IntValue")
+	level.Name = "Level"
+	level.Parent = leaderstats
+
+	local credits = Instance.new("IntValue")
+	credits.Name = "Credits"
+	credits.Parent = leaderstats
+
+	leaderstats.Parent = player
+	return leaderstats
+end
+
+local function syncPlayer(player)
+	local profile = profiles[player]
+	if not profile then
+		return
+	end
+	local data = profile.Data
+	local maxLevel = Config.Progression.MaxLevel
+
+	player:SetAttribute("Level", data.Level)
+	player:SetAttribute("XP", data.XP)
+	player:SetAttribute("XPToNext", if data.Level >= maxLevel then 0 else Config.XPToNext(data.Level))
+	player:SetAttribute("StatPoints", data.StatPoints)
+	player:SetAttribute("Credits", data.Credits)
+	player:SetAttribute("Sels", data.Sels)
+	player:SetAttribute("Scrap", data.Scrap)
+
+	local leaderstats = ensureLeaderstats(player)
+	leaderstats.Level.Value = data.Level
+	leaderstats.Credits.Value = data.Credits
+end
+
+---------------------------------------------------------------------
+-- Загрузка
+---------------------------------------------------------------------
+
+-- Пытается занять профиль за этим сервером.
+-- Возвращает запись { Data, Lock } или nil + причина ("locked" / текст ошибки).
+local function tryAcquire(key)
+	local lockedByOther = false
+
+	local ok, result = pcall(function()
+		return store:UpdateAsync(key, function(old)
+			lockedByOther = false -- функция может вызываться повторно
+			local now = os.time()
+
+			if type(old) ~= "table" or type(old.Data) ~= "table" then
+				-- Новый игрок
+				old = { Data = deepCopy(Config.DefaultData) }
+				old.Data.Meta.FirstJoin = now
+			end
+
+			local lock = old.Lock
+			local ignoreLock = IS_STUDIO and DATA.StudioIgnoreLocks
+			if lock and lock.Server ~= SERVER_ID and now - (lock.Time or 0) < DATA.LockTimeout and not ignoreLock then
+				lockedByOther = true
+				return nil -- отменяем запись
+			end
+
+			old.Lock = { Server = SERVER_ID, Time = now }
+			return old
+		end)
+	end)
+
+	if not ok then
+		return nil, tostring(result)
+	end
+	if lockedByOther then
+		return nil, "профиль занят другим сервером"
+	end
+	if type(result) ~= "table" then
+		return nil, "пустой ответ хранилища"
+	end
+	return result, nil
+end
+
+local function releaseLock(key)
+	pcall(function()
+		store:UpdateAsync(key, function(old)
+			if type(old) == "table" and old.Lock and old.Lock.Server == SERVER_ID then
+				old.Lock = nil
+				return old
+			end
+			return nil
+		end)
+	end)
+end
+
+local function loadPlayer(player)
+	if storeUnavailable then
+		player:Kick("Сервис сохранений недоступен. Попробуйте зайти позже.")
+		return
+	end
+
+	local key = DATA.KeyPrefix .. player.UserId
+	local record, reason
+
+	for attempt = 1, DATA.LoadAttempts do
+		record, reason = tryAcquire(key)
+		if record then
+			break
+		end
+		warn(("[DataService] %s: загрузка %d/%d не удалась — %s"):format(
+			player.Name,
+			attempt,
+			DATA.LoadAttempts,
+			reason
+		))
+		if not player.Parent then
+			return -- игрок ушёл, пока ждали
+		end
+		if attempt < DATA.LoadAttempts then
+			task.wait(DATA.RetryDelay)
+		end
+	end
+
+	if not player.Parent then
+		-- Ушёл, пока шла последняя загрузка — освобождаем профиль
+		if record then
+			releaseLock(key)
+		end
+		return
+	end
+
+	if not record then
+		player:Kick("Не удалось загрузить профиль. Перезайдите через минуту — прогресс в безопасности.")
+		return
+	end
+
+	local data = migrate(record.Data)
+	reconcile(data, Config.DefaultData)
+
+	profiles[player] = {
+		Data = data,
+		Key = key,
+		Saving = false,
+		Releasing = false,
+		PlaytimeMark = os.clock(),
+	}
+
+	syncPlayer(player)
+	player:SetAttribute("DataLoaded", true)
+	print(("[DataService] %s: профиль загружен (уровень %d, %d кр.)"):format(player.Name, data.Level, data.Credits))
+	DataService.ProfileLoaded:Fire(player, data)
+end
+
+---------------------------------------------------------------------
+-- Сохранение
+---------------------------------------------------------------------
+
+-- release = true: финальное сохранение при выходе, снимает блокировку
+local function saveProfile(player, release)
+	local profile = profiles[player]
+	if not profile then
+		return true
+	end
+
+	if release then
+		if profile.Releasing then
+			return true -- уже сохраняем при выходе (PlayerRemoving и BindToClose одновременно)
+		end
+		profile.Releasing = true
+		-- Ждём окончания автосохранения, иначе оно может вернуть блокировку после снятия
+		local deadline = os.clock() + 10
+		while profile.Saving and os.clock() < deadline do
+			task.wait(0.1)
+		end
+	elseif profile.Saving or profile.Releasing then
+		return true
+	end
+
+	profile.Saving = true
+
+	local now = os.clock()
+	profile.Data.Meta.PlayTime += math.floor(now - profile.PlaytimeMark)
+	profile.PlaytimeMark = now
+
+	local snapshot = deepCopy(profile.Data)
+	local lostLock = false
+
+	local ok, err = pcall(function()
+		store:UpdateAsync(profile.Key, function(old)
+			lostLock = false
+			if type(old) == "table" and old.Lock and old.Lock.Server ~= SERVER_ID then
+				lostLock = true
+				return nil
+			end
+			return {
+				Data = snapshot,
+				Lock = if release then nil else { Server = SERVER_ID, Time = os.time() },
+			}
+		end)
+	end)
+
+	profile.Saving = false
+
+	if not ok then
+		warn(("[DataService] %s: ошибка сохранения — %s"):format(player.Name, tostring(err)))
+		return false
+	end
+
+	if lostLock then
+		-- Профиль забрал другой сервер. Не перезаписываем его, а выгоняем игрока отсюда.
+		warn(("[DataService] %s: профиль занят другим сервером, сохранение отменено"):format(player.Name))
+		profiles[player] = nil
+		if player.Parent then
+			player:Kick("Ваш профиль открыт на другом сервере. Перезайдите.")
+		end
+		return false
+	end
+
+	return true
+end
+
+---------------------------------------------------------------------
+-- Публичное API
+---------------------------------------------------------------------
+
+function DataService:Get(player)
+	local profile = profiles[player]
+	return profile and profile.Data
+end
+
+function DataService:IsLoaded(player)
+	return profiles[player] ~= nil
+end
+
+function DataService:WaitForData(player, timeout)
+	local deadline = os.clock() + (timeout or 30)
+	while player.Parent and not profiles[player] and os.clock() < deadline do
+		task.wait(0.1)
+	end
+	return self:Get(player)
+end
+
+-- Все изменения — только здесь. Внутри fn сначала проверки, потом изменения:
+-- если fn упадёт с ошибкой на середине, часть изменений уже применится.
+function DataService:Update(player, fn)
+	local profile = profiles[player]
+	if not profile or profile.Releasing then
+		return false
+	end
+
+	local ok, err = pcall(fn, profile.Data)
+	if not ok then
+		warn(("[DataService] %s: ошибка в Update — %s"):format(player.Name, tostring(err)))
+		return false
+	end
+
+	syncPlayer(player)
+	DataService.Changed:Fire(player, profile.Data)
+	return true
+end
+
+function DataService:SaveNow(player)
+	return saveProfile(player, false)
+end
+
+---------------------------------------------------------------------
+-- Жизненный цикл (вызывает Main)
+---------------------------------------------------------------------
+
+function DataService.Init()
+	local ok, result = pcall(function()
+		return DataStoreService:GetDataStore(DATA.StoreName)
+	end)
+
+	if ok then
+		store = result
+		if IS_STUDIO then
+			-- Проверяем, есть ли у Studio доступ к API
+			local probeOk, probeErr = pcall(function()
+				store:GetAsync("__probe")
+			end)
+			if not probeOk then
+				warn("[DataService] Нет доступа к DataStore в Studio: " .. tostring(probeErr))
+				warn("[DataService] Работаю с временным хранилищем в памяти — прогресс НЕ сохранится.")
+				warn("[DataService] Включи: Game Settings > Security > Enable Studio Access to API Services.")
+				store = MemoryStore.new()
+			end
+		end
+	elseif IS_STUDIO then
+		warn("[DataService] DataStore недоступен (место не опубликовано?): " .. tostring(result))
+		warn("[DataService] Работаю с временным хранилищем в памяти — прогресс НЕ сохранится.")
+		store = MemoryStore.new()
+	else
+		warn("[DataService] DataStore недоступен: " .. tostring(result))
+		storeUnavailable = true
+	end
+end
+
+function DataService.Start()
+	Players.PlayerAdded:Connect(loadPlayer)
+	-- Игроки, которые зашли до запуска скрипта (бывает в Studio)
+	for _, player in ipairs(Players:GetPlayers()) do
+		task.spawn(loadPlayer, player)
+	end
+
+	Players.PlayerRemoving:Connect(function(player)
+		if profiles[player] then
+			saveProfile(player, true)
+			profiles[player] = nil
+		end
+	end)
+
+	-- Сервер выключается: сохраняем всех параллельно (у Roblox есть ~30 секунд)
+	game:BindToClose(function()
+		local pending = 0
+		for player in pairs(profiles) do
+			pending += 1
+			task.spawn(function()
+				saveProfile(player, true)
+				profiles[player] = nil
+				pending -= 1
+			end)
+		end
+		local deadline = os.clock() + 25
+		while pending > 0 and os.clock() < deadline do
+			task.wait(0.1)
+		end
+	end)
+
+	-- Автосохранение: заодно продлевает блокировку профиля
+	task.spawn(function()
+		while true do
+			task.wait(DATA.AutosaveInterval)
+			for player in pairs(profiles) do
+				task.spawn(saveProfile, player, false)
+			end
+		end
+	end)
+end
+
+return DataService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "EconomyService", [====[
+-- NEON: ZERO — EconomyService
+-- Где лежит: ServerScriptService > Services > EconomyService (ModuleScript)
+--
+-- Единственное место, где начисляются и списываются кредиты и опыт.
+-- Клиент НИКОГДА не присылает суммы: другие сервисы (квесты, бой, магазины)
+-- сами решают, сколько дать, и вызывают эти функции на сервере.
+--
+-- API:
+--   EconomyService:AddCredits(player, amount, reason)   -> true/false
+--   EconomyService:SpendCredits(player, amount, reason) -> true/false
+--   EconomyService:CanAfford(player, amount)            -> true/false
+--   EconomyService:AddXP(player, amount, reason)        -> true/false
+--   EconomyService.LevelUp:Connect(function(player, newLevel, levelsGained) end)
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Signal = require(Shared:WaitForChild("Signal"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local EconomyService = {}
+EconomyService.LevelUp = Signal.new() -- (player, newLevel, levelsGained)
+
+local DataService -- подключается в Init
+local levelUpRemote -- сервер -> клиент: показать «Новый уровень»
+
+-- Целое положительное число, не NaN и не бесконечность
+local function isValidAmount(amount)
+	return type(amount) == "number"
+		and amount == amount
+		and amount > 0
+		and amount < math.huge
+		and math.floor(amount) == amount
+end
+
+function EconomyService:CanAfford(player, amount)
+	local data = DataService:Get(player)
+	return data ~= nil and isValidAmount(amount) and data.Credits >= amount
+end
+
+function EconomyService:AddCredits(player, amount, reason)
+	if not isValidAmount(amount) or amount > Config.Economy.MaxSingleGrant then
+		warn(("[Economy] Отклонено начисление %s кр. игроку %s (%s)"):format(
+			tostring(amount),
+			player.Name,
+			tostring(reason)
+		))
+		return false
+	end
+
+	return DataService:Update(player, function(data)
+		data.Credits = math.min(data.Credits + amount, Config.Economy.MaxCredits)
+	end)
+end
+
+function EconomyService:SpendCredits(player, amount, reason)
+	if not isValidAmount(amount) then
+		return false
+	end
+
+	local spent = false
+	local ok = DataService:Update(player, function(data)
+		-- Проверка и списание в одной функции, без пауз между ними:
+		-- так два одновременных запроса не потратят одни и те же деньги.
+		if data.Credits >= amount then
+			data.Credits -= amount
+			spent = true
+		end
+	end)
+
+	if ok and spent then
+		print(("[Economy] %s потратил %d кр. (%s)"):format(player.Name, amount, tostring(reason)))
+	end
+	return ok and spent
+end
+
+function EconomyService:AddXP(player, amount, reason)
+	if not isValidAmount(amount) or amount > Config.Economy.MaxSingleGrant then
+		return false
+	end
+
+	local progression = Config.Progression
+	local levelsGained = 0
+	local newLevel = 0
+
+	local ok = DataService:Update(player, function(data)
+		if data.Level >= progression.MaxLevel then
+			return
+		end
+
+		data.XP += amount
+		while data.Level < progression.MaxLevel do
+			local needed = Config.XPToNext(data.Level)
+			if data.XP < needed then
+				break
+			end
+			data.XP -= needed
+			data.Level += 1
+			data.StatPoints += progression.StatPointsPerLevel
+			levelsGained += 1
+		end
+
+		if data.Level >= progression.MaxLevel then
+			data.XP = 0
+		end
+		newLevel = data.Level
+	end)
+
+	if ok and levelsGained > 0 then
+		print(("[Economy] %s: новый уровень %d (+%d)"):format(player.Name, newLevel, levelsGained))
+		EconomyService.LevelUp:Fire(player, newLevel, levelsGained)
+		levelUpRemote:FireClient(player, newLevel, levelsGained)
+	end
+	return ok
+end
+
+function EconomyService.Init()
+	DataService = require(script.Parent.DataService)
+	levelUpRemote = Remotes.Event("LevelUp")
+end
+
+return EconomyService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "NPCService", [====[
+-- NEON: ZERO — NPCService
+-- Где лежит: ServerScriptService > Services > NPCService (ModuleScript)
+--
+-- Враги: появление на точках, простой ИИ, урон, смерть, награда, возрождение.
+-- Точки появления — невидимые детали в Workspace > NeonMarket > EnemySpawns
+-- с атрибутом Enemy = "rusty_dog" / "rusty_brute" (их создаёт установщик).
+--
+-- ИИ — машина состояний: Патруль → Погоня → Атака → Возврат.
+-- Все враги обрабатываются одним циклом раз в 0,15 с, а не отдельным скриптом
+-- на каждого — так дешевле для сервера.
+--
+-- API:
+--   NPCService:GetEnemiesNear(position, radius) -> { entry, ... }
+--   NPCService:DamageEnemy(entry, amount, attacker, knockback?)
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local NPCService = {}
+
+local EconomyService
+local fxRemote
+
+local THINK_INTERVAL = 0.15
+-- Стандартные анимации Roblox для R15 (принадлежат Roblox, доступны любой игре)
+local WALK_ANIMATION = "rbxassetid://507777826"
+local IDLE_ANIMATION = "rbxassetid://507766388"
+
+local enemiesFolder
+local templates = {} -- [typeId] = Model
+local entries = {} -- [model] = entry
+local rng = Random.new()
+
+---------------------------------------------------------------------
+-- Шаблоны врагов
+---------------------------------------------------------------------
+
+local function weldTo(part0, part1)
+	local weld = Instance.new("WeldConstraint")
+	weld.Part0 = part0
+	weld.Part1 = part1
+	weld.Parent = part1
+end
+
+-- Запасной «манекен», если Roblox не смог собрать R15-модель
+local function buildFallbackRig(cfg)
+	local model = Instance.new("Model")
+
+	local root = Instance.new("Part")
+	root.Name = "HumanoidRootPart"
+	root.Size = Vector3.new(2, 2, 1)
+	root.Transparency = 1
+	root.CanCollide = false
+	root.Parent = model
+
+	local torso = Instance.new("Part")
+	torso.Name = "UpperTorso"
+	torso.Size = Vector3.new(2, 2, 1)
+	torso.Color = cfg.BodyColor
+	torso.CFrame = root.CFrame
+	torso.Parent = model
+	weldTo(root, torso)
+
+	local legs = Instance.new("Part")
+	legs.Name = "Legs"
+	legs.Size = Vector3.new(2, 2, 1)
+	legs.Color = cfg.LimbColor
+	legs.CFrame = root.CFrame * CFrame.new(0, -2, 0)
+	legs.Parent = model
+	weldTo(root, legs)
+
+	local head = Instance.new("Part")
+	head.Name = "Head"
+	head.Size = Vector3.new(1.2, 1.2, 1.2)
+	head.Color = cfg.SkinColor
+	head.CFrame = root.CFrame * CFrame.new(0, 1.6, 0)
+	head.Parent = model
+	weldTo(root, head)
+
+	local humanoid = Instance.new("Humanoid")
+	humanoid.HipHeight = 2
+	humanoid.Parent = model
+
+	model.PrimaryPart = root
+	return model
+end
+
+local function buildHealthBar(head, cfg)
+	local gui = Instance.new("BillboardGui")
+	gui.Name = "NZ_HealthBar"
+	gui.Size = UDim2.fromOffset(130, 34)
+	gui.StudsOffset = Vector3.new(0, 2.6, 0)
+	gui.MaxDistance = 70
+	gui.Adornee = head
+
+	local label = Instance.new("TextLabel")
+	label.Name = "Title"
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.new(1, 0, 0, 18)
+	label.Font = Enum.Font.GothamBold
+	label.TextSize = 13
+	label.TextColor3 = Color3.fromRGB(255, 150, 90)
+	label.TextStrokeTransparency = 0.4
+	label.Text = ("%s · ур. %d"):format(cfg.Name, cfg.Level)
+	label.Parent = gui
+
+	local back = Instance.new("Frame")
+	back.Name = "Back"
+	back.Position = UDim2.fromOffset(15, 21)
+	back.Size = UDim2.new(1, -30, 0, 6)
+	back.BackgroundColor3 = Color3.fromRGB(30, 20, 40)
+	back.BorderSizePixel = 0
+	back.Parent = gui
+
+	local fill = Instance.new("Frame")
+	fill.Name = "Fill"
+	fill.Size = UDim2.fromScale(1, 1)
+	fill.BackgroundColor3 = Color3.fromRGB(255, 59, 59)
+	fill.BorderSizePixel = 0
+	fill.Parent = back
+
+	gui.Parent = head
+end
+
+local function buildTemplate(typeId, cfg)
+	local ok, model = pcall(function()
+		local description = Instance.new("HumanoidDescription")
+		description.HeadColor = cfg.SkinColor
+		description.TorsoColor = cfg.BodyColor
+		description.LeftArmColor = cfg.LimbColor
+		description.RightArmColor = cfg.LimbColor
+		description.LeftLegColor = cfg.BodyColor
+		description.RightLegColor = cfg.BodyColor
+		return Players:CreateHumanoidModelFromDescription(description, Enum.HumanoidRigType.R15)
+	end)
+	if not ok or not model then
+		warn(("[NPCService] Не удалось собрать R15 для %s (%s), беру упрощённую модель"):format(typeId, tostring(model)))
+		model = buildFallbackRig(cfg)
+	end
+
+	model.Name = cfg.Name
+
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+	humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+	humanoid.MaxHealth = cfg.Health
+	humanoid.Health = cfg.Health
+	humanoid.WalkSpeed = cfg.WalkSpeed
+
+	-- Красный кибер-визор вместо глаз
+	local head = model:FindFirstChild("Head")
+	if head then
+		local visor = Instance.new("Part")
+		visor.Name = "Visor"
+		visor.Material = Enum.Material.Neon
+		visor.Color = cfg.EyeColor
+		visor.Size = Vector3.new(head.Size.X * 0.85, 0.22, 0.12)
+		visor.CFrame = head.CFrame * CFrame.new(0, 0.12, -head.Size.Z / 2 - 0.03)
+		visor.CanCollide = false
+		visor.CanQuery = false
+		visor.CanTouch = false
+		visor.Massless = true
+		visor.Parent = model
+		weldTo(head, visor)
+
+		buildHealthBar(head, cfg)
+	end
+
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "NZ_Flash"
+	highlight.Enabled = false
+	highlight.FillTransparency = 0.45
+	highlight.OutlineTransparency = 1
+	highlight.Parent = model
+
+	if cfg.Scale and cfg.Scale ~= 1 then
+		pcall(function()
+			model:ScaleTo(cfg.Scale)
+		end)
+	end
+
+	templates[typeId] = model
+end
+
+---------------------------------------------------------------------
+-- Появление и смерть
+---------------------------------------------------------------------
+
+local spawnEnemy -- объявлена ниже
+
+local function flash(entry, color, duration)
+	local highlight = entry.Model:FindFirstChild("NZ_Flash")
+	if not highlight then
+		return
+	end
+	entry.FlashToken += 1
+	local token = entry.FlashToken
+	highlight.FillColor = color
+	highlight.Enabled = true
+	task.delay(duration, function()
+		if entry.FlashToken == token and highlight.Parent then
+			highlight.Enabled = false
+		end
+	end)
+end
+
+local function updateHealthBar(entry)
+	local head = entry.Model:FindFirstChild("Head")
+	local gui = head and head:FindFirstChild("NZ_HealthBar")
+	if gui then
+		local ratio = math.clamp(entry.Humanoid.Health / entry.Humanoid.MaxHealth, 0, 1)
+		gui.Back.Fill.Size = UDim2.fromScale(ratio, 1)
+	end
+end
+
+local function onDeath(entry)
+	if entry.Dead then
+		return
+	end
+	entry.Dead = true
+	entries[entry.Model] = nil
+
+	local cfg = entry.Config
+	local position = entry.Root.Position
+
+	-- Награда каждому, кто нанёс урон
+	for player in pairs(entry.DamageBy) do
+		if player.Parent then
+			EconomyService:AddCredits(player, cfg.Credits, "kill_" .. entry.Type)
+			EconomyService:AddXP(player, cfg.XP, "kill_" .. entry.Type)
+			fxRemote:FireClient(player, {
+				Kind = "reward",
+				Position = position,
+				Credits = cfg.Credits,
+				XP = cfg.XP,
+			})
+		end
+	end
+
+	local head = entry.Model:FindFirstChild("Head")
+	local gui = head and head:FindFirstChild("NZ_HealthBar")
+	if gui then
+		gui.Enabled = false
+	end
+
+	task.delay(3, function()
+		entry.Model:Destroy()
+	end)
+	task.delay(cfg.RespawnTime, function()
+		spawnEnemy(entry.SpawnPart)
+	end)
+end
+
+local function setupAnimations(entry)
+	local humanoid = entry.Humanoid
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = humanoid
+	end
+
+	local ok = pcall(function()
+		local walk = Instance.new("Animation")
+		walk.AnimationId = WALK_ANIMATION
+		local idle = Instance.new("Animation")
+		idle.AnimationId = IDLE_ANIMATION
+		entry.WalkTrack = animator:LoadAnimation(walk)
+		entry.IdleTrack = animator:LoadAnimation(idle)
+		entry.WalkTrack.Looped = true
+		entry.IdleTrack.Looped = true
+		entry.IdleTrack:Play()
+	end)
+	if not ok then
+		return
+	end
+
+	humanoid.Running:Connect(function(speed)
+		if entry.Dead then
+			return
+		end
+		if speed > 0.5 then
+			if not entry.WalkTrack.IsPlaying then
+				entry.IdleTrack:Stop(0.2)
+				entry.WalkTrack:Play(0.2)
+			end
+			entry.WalkTrack:AdjustSpeed(speed / 14)
+		elseif entry.WalkTrack.IsPlaying then
+			entry.WalkTrack:Stop(0.2)
+			entry.IdleTrack:Play(0.2)
+		end
+	end)
+end
+
+spawnEnemy = function(spawnPart)
+	if not spawnPart.Parent then
+		return
+	end
+	local typeId = spawnPart:GetAttribute("Enemy")
+	local cfg = Config.Enemies[typeId]
+	local template = templates[typeId]
+	if not cfg or not template then
+		warn(("[NPCService] Неизвестный тип врага '%s' на точке %s"):format(tostring(typeId), spawnPart:GetFullName()))
+		return
+	end
+
+	local model = template:Clone()
+	local humanoid = model:FindFirstChildOfClass("Humanoid")
+	local root = model:FindFirstChild("HumanoidRootPart")
+	model:PivotTo(spawnPart.CFrame * CFrame.new(0, 3 * (cfg.Scale or 1), 0))
+	model.Parent = enemiesFolder
+
+	pcall(function()
+		root:SetNetworkOwner(nil) -- физикой врага управляет сервер
+	end)
+
+	local entry = {
+		Type = typeId,
+		Config = cfg,
+		Model = model,
+		Humanoid = humanoid,
+		Root = root,
+		SpawnPart = spawnPart,
+		Home = spawnPart.Position,
+		State = "Patrol",
+		NextWander = 0,
+		LastAttack = 0,
+		Attacking = false,
+		DamageBy = {},
+		FlashToken = 0,
+		Dead = false,
+	}
+	entries[model] = entry
+
+	setupAnimations(entry)
+	humanoid.HealthChanged:Connect(function()
+		updateHealthBar(entry)
+	end)
+	humanoid.Died:Connect(function()
+		onDeath(entry)
+	end)
+end
+
+---------------------------------------------------------------------
+-- ИИ
+---------------------------------------------------------------------
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function findTarget(position, range)
+	local best, bestDistance = nil, range
+	for _, player in ipairs(Players:GetPlayers()) do
+		local character = player.Character
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if humanoid and root and humanoid.Health > 0 then
+			local distance = (root.Position - position).Magnitude
+			if distance < bestDistance then
+				best, bestDistance = character, distance
+			end
+		end
+	end
+	return best, bestDistance
+end
+
+local function attack(entry, targetCharacter)
+	local cfg = entry.Config
+	entry.Attacking = true
+	entry.LastAttack = os.clock()
+	flash(entry, Color3.fromRGB(255, 40, 40), cfg.Windup) -- «замах»: красная вспышка
+
+	task.delay(cfg.Windup, function()
+		entry.Attacking = false
+		if entry.Dead then
+			return
+		end
+		local humanoid = targetCharacter:FindFirstChildOfClass("Humanoid")
+		local root = targetCharacter:FindFirstChild("HumanoidRootPart")
+		if not humanoid or not root or humanoid.Health <= 0 then
+			return
+		end
+		local offset = flat(root.Position - entry.Root.Position)
+		if offset.Magnitude <= cfg.AttackRange + 1.5 then
+			humanoid:TakeDamage(cfg.Damage) -- не действует, пока у игрока силовое поле после спавна
+			if offset.Magnitude > 0.1 then
+				entry.Root.AssemblyLinearVelocity += offset.Unit * 20
+			end
+		end
+	end)
+end
+
+local function think(entry, now)
+	local cfg = entry.Config
+	local humanoid = entry.Humanoid
+	local position = entry.Root.Position
+	local homeDistance = flat(position - entry.Home).Magnitude
+
+	if entry.State == "Return" then
+		if homeDistance < 5 then
+			entry.State = "Patrol"
+			humanoid.Health = humanoid.MaxHealth
+			entry.DamageBy = {}
+		else
+			humanoid:MoveTo(entry.Home)
+		end
+		return
+	end
+
+	if homeDistance > cfg.LeashRange then
+		entry.State = "Return"
+		humanoid.WalkSpeed = cfg.ChaseSpeed
+		humanoid:MoveTo(entry.Home)
+		return
+	end
+
+	if entry.Attacking then
+		return
+	end
+
+	local target, distance = findTarget(position, cfg.AggroRange)
+	if target then
+		entry.State = "Chase"
+		humanoid.WalkSpeed = cfg.ChaseSpeed
+		local targetPosition = target.HumanoidRootPart.Position
+
+		if distance <= cfg.AttackRange then
+			humanoid:MoveTo(position) -- остановиться
+			entry.Root.CFrame = CFrame.lookAt(position, Vector3.new(targetPosition.X, position.Y, targetPosition.Z))
+			if now - entry.LastAttack >= cfg.AttackCooldown then
+				attack(entry, target)
+			end
+		else
+			humanoid:MoveTo(targetPosition)
+		end
+	else
+		entry.State = "Patrol"
+		humanoid.WalkSpeed = cfg.WalkSpeed
+		if now >= entry.NextWander then
+			entry.NextWander = now + rng:NextNumber(3, 6)
+			local angle = rng:NextNumber(0, math.pi * 2)
+			local radius = rng:NextNumber(0, cfg.WanderRadius)
+			humanoid:MoveTo(entry.Home + Vector3.new(math.cos(angle) * radius, 0, math.sin(angle) * radius))
+		end
+	end
+end
+
+---------------------------------------------------------------------
+-- Публичное API
+---------------------------------------------------------------------
+
+function NPCService:GetEnemiesNear(position, radius)
+	local result = {}
+	for _, entry in pairs(entries) do
+		if not entry.Dead and (entry.Root.Position - position).Magnitude <= radius then
+			table.insert(result, entry)
+		end
+	end
+	return result
+end
+
+function NPCService:DamageEnemy(entry, amount, attacker, knockback)
+	if entry.Dead or entry.State == "Return" then
+		return false
+	end
+	entry.DamageBy[attacker] = (entry.DamageBy[attacker] or 0) + amount
+	flash(entry, Color3.fromRGB(255, 255, 255), 0.1)
+	entry.Humanoid:TakeDamage(amount)
+	if knockback and entry.Humanoid.Health > 0 then
+		entry.Root.AssemblyLinearVelocity = knockback + Vector3.new(0, 18, 0)
+	end
+	return true
+end
+
+---------------------------------------------------------------------
+-- Жизненный цикл
+---------------------------------------------------------------------
+
+function NPCService.Init()
+	EconomyService = require(script.Parent.EconomyService)
+	fxRemote = Remotes.Event("CombatFX")
+
+	enemiesFolder = workspace:FindFirstChild("Enemies")
+	if not enemiesFolder then
+		enemiesFolder = Instance.new("Folder")
+		enemiesFolder.Name = "Enemies"
+		enemiesFolder.Parent = workspace
+	end
+end
+
+function NPCService.Start()
+	for typeId, cfg in pairs(Config.Enemies) do
+		buildTemplate(typeId, cfg)
+	end
+
+	local map = workspace:FindFirstChild("NeonMarket")
+	local spawnFolder = map and map:FindFirstChild("EnemySpawns")
+	if not spawnFolder then
+		warn("[NPCService] Нет Workspace > NeonMarket > EnemySpawns — врагов не будет. Запусти установщик демо.")
+		return
+	end
+
+	local count = 0
+	for _, spawnPart in ipairs(spawnFolder:GetChildren()) do
+		if spawnPart:IsA("BasePart") then
+			spawnEnemy(spawnPart)
+			count += 1
+		end
+	end
+	print(("[NPCService] Врагов на улице: %d"):format(count))
+
+	local accumulator = 0
+	RunService.Heartbeat:Connect(function(dt)
+		accumulator += dt
+		if accumulator < THINK_INTERVAL then
+			return
+		end
+		accumulator = 0
+		local now = os.clock()
+		for _, entry in pairs(entries) do
+			if not entry.Dead and entry.Root.Parent then
+				local ok, err = pcall(think, entry, now)
+				if not ok then
+					warn("[NPCService] Ошибка ИИ: " .. tostring(err))
+				end
+			end
+		end
+	end)
+end
+
+return NPCService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "CombatService", [====[
+-- NEON: ZERO — CombatService
+-- Где лежит: ServerScriptService > Services > CombatService (ModuleScript)
+--
+-- Удары игрока. Клиент присылает только «я ударил» — без цели и без урона.
+-- Сервер сам проверяет откат, считает комбо, ищет врагов перед игроком
+-- и считает урон по оружию и характеристикам из профиля.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+local Players = game:GetService("Players")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local ItemDatabase = require(Shared:WaitForChild("ItemDatabase"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+local RateLimiter = require(ServerScriptService:WaitForChild("Modules"):WaitForChild("RateLimiter"))
+
+local CombatService = {}
+
+local DataService
+local NPCService
+local fxRemote
+
+local COMBAT = Config.Combat
+local DEFAULT_WEAPON = "katana_neon_basic"
+local COOLDOWN_TOLERANCE = 0.85 -- сервер прощает 15% из-за задержки сети
+
+local state = {} -- [player] = { LastAttack, Combo }
+local rng = Random.new()
+
+local function flat(v)
+	return Vector3.new(v.X, 0, v.Z)
+end
+
+local function onAttack(player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	local data = DataService:Get(player)
+	if not humanoid or not root or humanoid.Health <= 0 or not data then
+		return
+	end
+
+	local weapon = ItemDatabase.GetWeapon(data.EquippedWeapon) or ItemDatabase.GetWeapon(DEFAULT_WEAPON)
+	local s = state[player]
+	if not s then
+		s = { LastAttack = 0, Combo = 0 }
+		state[player] = s
+	end
+
+	local now = os.clock()
+	local sinceLast = now - s.LastAttack
+	if sinceLast < (1 / weapon.AttackSpeed) * COOLDOWN_TOLERANCE then
+		return -- слишком рано
+	end
+	s.Combo = if sinceLast <= COMBAT.ComboWindow then s.Combo % 3 + 1 else 1
+	s.LastAttack = now
+
+	local combo = s.Combo
+	local look = flat(root.CFrame.LookVector)
+	look = if look.Magnitude > 0 then look.Unit else Vector3.new(0, 0, -1)
+	local range = weapon.Range + COMBAT.ComboRangeBonus[combo]
+	local coneDot = COMBAT.ComboConeDot[combo]
+
+	local stats = data.CoreStats
+	local baseDamage = weapon.Damage
+		* COMBAT.ComboMultipliers[combo]
+		* (1 + (stats.Tech - 1) * COMBAT.TechDamageBonus)
+	local critChance = COMBAT.BaseCritChance + (stats.Cool - 1) * COMBAT.CritPerCool
+
+	for _, entry in ipairs(NPCService:GetEnemiesNear(root.Position, range + 4)) do
+		local offset = flat(entry.Root.Position - root.Position)
+		local distance = offset.Magnitude
+		local inCone = distance < 2.5 or offset.Unit:Dot(look) >= coneDot
+		if distance <= range and inCone then
+			local crit = rng:NextNumber() < critChance
+			local damage = math.floor(baseDamage * (if crit then COMBAT.CritMultiplier else 1) + 0.5)
+			local knockback = if combo == 3 then look * COMBAT.FinisherKnockback else nil
+
+			if NPCService:DamageEnemy(entry, damage, player, knockback) then
+				fxRemote:FireAllClients({
+					Kind = "hit",
+					Position = entry.Root.Position + Vector3.new(0, 1.5, 0),
+					Damage = damage,
+					Crit = crit,
+				})
+			end
+		end
+	end
+end
+
+function CombatService.Init()
+	DataService = require(script.Parent.DataService)
+	NPCService = require(script.Parent.NPCService)
+	fxRemote = Remotes.Event("CombatFX")
+end
+
+function CombatService.Start()
+	local attackRemote = Remotes.Event("Attack")
+	local limiter = RateLimiter.new(8, 1)
+
+	attackRemote.OnServerEvent:Connect(function(player)
+		if not limiter:Check(player) then
+			return
+		end
+		onAttack(player)
+	end)
+
+	Players.PlayerRemoving:Connect(function(player)
+		state[player] = nil
+	end)
+end
+
+return CombatService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "CharacterService", [====[
+-- NEON: ZERO — CharacterService
+-- Где лежит: ServerScriptService > Services > CharacterService (ModuleScript)
+--
+-- Настраивает персонажа при каждом появлении:
+--   • даёт в руку неоновую катану;
+--   • ставит максимум здоровья по характеристике «Тело» из профиля.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+
+local CharacterService = {}
+
+local DataService
+
+local KATANA_COLOR = Color3.fromHex("FF2E97")
+
+local function makePart(model, name, size, color, material)
+	local part = Instance.new("Part")
+	part.Name = name
+	part.Size = size
+	part.Color = color
+	part.Material = material
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.Massless = true
+	part.CastShadow = false
+	part.Parent = model
+	return part
+end
+
+local function weld(part0, part1, offset)
+	local w = Instance.new("Weld")
+	w.Part0 = part0
+	w.Part1 = part1
+	w.C0 = offset
+	w.Parent = part1
+end
+
+local function attachKatana(character)
+	if character:FindFirstChild("NZ_Katana") then
+		return
+	end
+	local hand = character:WaitForChild("RightHand", 5) or character:FindFirstChild("Right Arm")
+	if not hand then
+		return
+	end
+
+	local model = Instance.new("Model")
+	model.Name = "NZ_Katana"
+
+	local handle = makePart(model, "Handle", Vector3.new(0.22, 0.22, 1.1), Color3.fromRGB(20, 18, 28), Enum.Material.SmoothPlastic)
+	local guard = makePart(model, "Guard", Vector3.new(0.6, 0.12, 0.6), Color3.fromRGB(70, 70, 85), Enum.Material.Metal)
+	local blade = makePart(model, "Blade", Vector3.new(0.08, 0.3, 3.6), KATANA_COLOR, Enum.Material.Neon)
+
+	weld(handle, guard, CFrame.new(0, 0, -0.6))
+	weld(handle, blade, CFrame.new(0, 0, -0.66 - 1.8))
+
+	local light = Instance.new("PointLight")
+	light.Color = KATANA_COLOR
+	light.Range = 6
+	light.Brightness = 1.2
+	light.Shadows = false
+	light.Parent = blade
+
+	-- Motor6D, а не Weld: клиент поворачивает его при ударе (анимация взмаха)
+	local grip = Instance.new("Motor6D")
+	grip.Name = "KatanaGrip"
+	grip.Part0 = hand
+	grip.Part1 = handle
+	grip.C0 = CFrame.new(0, -hand.Size.Y / 2, -0.2)
+	grip.Parent = hand
+
+	model.Parent = character
+end
+
+local function applyHealth(player)
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local data = DataService:Get(player)
+	if not humanoid or not data then
+		return
+	end
+	local maxHealth = Config.Combat.BaseHealth + (data.CoreStats.Body - 1) * Config.Combat.HealthPerBody
+	humanoid.MaxHealth = maxHealth
+	humanoid.Health = maxHealth
+end
+
+local function onCharacterAdded(player, character)
+	task.spawn(attachKatana, character)
+	if DataService:WaitForData(player, 30) and player.Character == character then
+		applyHealth(player)
+	end
+end
+
+local function onPlayerAdded(player)
+	player.CharacterAdded:Connect(function(character)
+		onCharacterAdded(player, character)
+	end)
+	if player.Character then
+		task.spawn(onCharacterAdded, player, player.Character)
+	end
+end
+
+function CharacterService.Init()
+	DataService = require(script.Parent.DataService)
+end
+
+function CharacterService.Start()
+	Players.PlayerAdded:Connect(onPlayerAdded)
+	for _, player in ipairs(Players:GetPlayers()) do
+		task.spawn(onPlayerAdded, player)
+	end
+end
+
+return CharacterService
+]====])
+
+install({"ServerScriptService", "Services"}, "ModuleScript", "DevService", [====[
+-- NEON: ZERO — DevService
+-- Где лежит: ServerScriptService > Services > DevService (ModuleScript)
+--
+-- Команды для тестирования. Работают ТОЛЬКО в Roblox Studio:
+-- в опубликованной игре сервис ничего не создаёт и не слушает.
+-- Клавиши (см. DevController на клиенте):
+--   K — +500 кредитов    L — +250 XP
+--   J — потратить 100    H — сохранить сейчас
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+local RateLimiter = require(ServerScriptService:WaitForChild("Modules"):WaitForChild("RateLimiter"))
+
+local DevService = {}
+
+local DataService
+local EconomyService
+
+function DevService.Init()
+	DataService = require(script.Parent.DataService)
+	EconomyService = require(script.Parent.EconomyService)
+end
+
+function DevService.Start()
+	if not (RunService:IsStudio() and Config.Dev.Enabled) then
+		return
+	end
+
+	local remote = Remotes.Event("DevCommand")
+	local limiter = RateLimiter.new(5, 1)
+
+	local commands = {
+		credits = function(player)
+			EconomyService:AddCredits(player, Config.Dev.CreditsGrant, "dev")
+		end,
+		xp = function(player)
+			EconomyService:AddXP(player, Config.Dev.XPGrant, "dev")
+		end,
+		spend = function(player)
+			local ok = EconomyService:SpendCredits(player, Config.Dev.SpendAmount, "dev")
+			if not ok then
+				print(("[Dev] %s: не хватает кредитов"):format(player.Name))
+			end
+		end,
+		save = function(player)
+			local ok = DataService:SaveNow(player)
+			print(("[Dev] %s: сохранение %s"):format(player.Name, if ok then "успешно" else "НЕ удалось"))
+		end,
+	}
+
+	remote.OnServerEvent:Connect(function(player, command)
+		if type(command) ~= "string" or not limiter:Check(player) then
+			return
+		end
+		local handler = commands[command]
+		if handler then
+			handler(player)
+		end
+	end)
+
+	warn("[DevService] Режим разработчика включён (только в Studio): K L J H")
+end
+
+return DevService
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts", "Controllers"}, "ModuleScript", "HUDController", [====[
+-- NEON: ZERO — HUDController
+-- Где лежит: StarterPlayer > StarterPlayerScripts > Controllers > HUDController (ModuleScript)
+--
+-- Временный HUD для фазы 2: уровень, полоска опыта, кредиты, очки статов
+-- и всплывающее «НОВЫЙ УРОВЕНЬ». Всё берётся из атрибутов игрока,
+-- которые ставит сервер — клиент ничего не считает сам.
+-- В фазе 4 заменим на полноценный интерфейс в стиле игры.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+
+local Remotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Remotes"))
+
+local player = Players.LocalPlayer
+
+local COLORS = {
+	Background = Color3.fromHex("0B0820"),
+	Magenta = Color3.fromHex("FF2E97"),
+	Cyan = Color3.fromHex("00E5FF"),
+	Violet = Color3.fromHex("9B5CFF"),
+	Text = Color3.fromHex("EAF2FF"),
+	Muted = Color3.fromHex("C9D6E8"),
+}
+
+local HUDController = {}
+
+local ui = {}
+
+-- 1234567 -> "1 234 567"
+local function formatNumber(n)
+	local s = tostring(math.floor(n or 0))
+	local formatted = s:reverse():gsub("(%d%d%d)", "%1 "):reverse()
+	return (formatted:gsub("^%s+", ""))
+end
+
+local function makeLabel(parent, props)
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBold
+	label.TextColor3 = COLORS.Text
+	label.TextXAlignment = Enum.TextXAlignment.Left
+	for key, value in pairs(props) do
+		label[key] = value
+	end
+	label.Parent = parent
+	return label
+end
+
+local function buildGui()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "NeonHUD"
+	gui.ResetOnSpawn = false
+	gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+	local panel = Instance.new("Frame")
+	panel.Name = "Panel"
+	panel.Size = UDim2.fromOffset(260, 86)
+	panel.Position = UDim2.fromOffset(16, 12)
+	panel.BackgroundColor3 = COLORS.Background
+	panel.BackgroundTransparency = 0.15
+	panel.Parent = gui
+
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 6)
+	corner.Parent = panel
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = COLORS.Magenta
+	stroke.Thickness = 1.5
+	stroke.Parent = panel
+
+	ui.Level = makeLabel(panel, {
+		Name = "Level",
+		Text = "ЗАГРУЗКА ПРОФИЛЯ...",
+		TextSize = 18,
+		TextColor3 = COLORS.Magenta,
+		Position = UDim2.fromOffset(12, 8),
+		Size = UDim2.new(1, -24, 0, 22),
+	})
+
+	local barBack = Instance.new("Frame")
+	barBack.Name = "XPBar"
+	barBack.Position = UDim2.fromOffset(12, 34)
+	barBack.Size = UDim2.new(1, -24, 0, 8)
+	barBack.BackgroundColor3 = Color3.fromRGB(40, 32, 70)
+	barBack.BorderSizePixel = 0
+	barBack.Parent = panel
+
+	ui.XPFill = Instance.new("Frame")
+	ui.XPFill.Name = "Fill"
+	ui.XPFill.Size = UDim2.fromScale(0, 1)
+	ui.XPFill.BackgroundColor3 = COLORS.Cyan
+	ui.XPFill.BorderSizePixel = 0
+	ui.XPFill.Parent = barBack
+
+	ui.XPText = makeLabel(panel, {
+		Name = "XPText",
+		Text = "",
+		TextSize = 12,
+		Font = Enum.Font.Gotham,
+		TextColor3 = COLORS.Muted,
+		Position = UDim2.fromOffset(12, 44),
+		Size = UDim2.new(1, -24, 0, 16),
+	})
+
+	ui.Credits = makeLabel(panel, {
+		Name = "Credits",
+		Text = "",
+		TextSize = 15,
+		TextColor3 = COLORS.Cyan,
+		Position = UDim2.fromOffset(12, 62),
+		Size = UDim2.new(0.6, -12, 0, 18),
+	})
+
+	ui.StatPoints = makeLabel(panel, {
+		Name = "StatPoints",
+		Text = "",
+		TextSize = 12,
+		Font = Enum.Font.Gotham,
+		TextColor3 = COLORS.Violet,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		Position = UDim2.new(0.6, 0, 0, 62),
+		Size = UDim2.new(0.4, -12, 0, 18),
+	})
+
+	-- Всплывающее сообщение о новом уровне
+	ui.Toast = makeLabel(gui, {
+		Name = "LevelUpToast",
+		Text = "",
+		TextSize = 32,
+		TextColor3 = COLORS.Magenta,
+		TextStrokeColor3 = COLORS.Background,
+		TextStrokeTransparency = 0.3,
+		TextXAlignment = Enum.TextXAlignment.Center,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0.18, 0),
+		Size = UDim2.fromOffset(500, 44),
+		TextTransparency = 1,
+	})
+
+	gui.Parent = player:WaitForChild("PlayerGui")
+end
+
+local function refresh()
+	if not player:GetAttribute("DataLoaded") then
+		return
+	end
+
+	local level = player:GetAttribute("Level") or 1
+	local xp = player:GetAttribute("XP") or 0
+	local xpToNext = player:GetAttribute("XPToNext") or 0
+	local credits = player:GetAttribute("Credits") or 0
+	local statPoints = player:GetAttribute("StatPoints") or 0
+
+	ui.Level.Text = ("УРОВЕНЬ %d"):format(level)
+
+	if xpToNext > 0 then
+		ui.XPFill.Size = UDim2.fromScale(math.clamp(xp / xpToNext, 0, 1), 1)
+		ui.XPText.Text = ("%s / %s XP"):format(formatNumber(xp), formatNumber(xpToNext))
+	else
+		ui.XPFill.Size = UDim2.fromScale(1, 1)
+		ui.XPText.Text = "МАКСИМАЛЬНЫЙ УРОВЕНЬ"
+	end
+
+	ui.Credits.Text = formatNumber(credits) .. " кр."
+	ui.StatPoints.Text = if statPoints > 0 then ("+%d очк. статов"):format(statPoints) else ""
+end
+
+local function showLevelUp(newLevel)
+	ui.Toast.Text = ("НОВЫЙ УРОВЕНЬ — %d"):format(newLevel)
+	ui.Toast.TextTransparency = 0
+	ui.Toast.TextStrokeTransparency = 0.3
+	task.delay(1.8, function()
+		TweenService:Create(ui.Toast, TweenInfo.new(0.6), {
+			TextTransparency = 1,
+			TextStrokeTransparency = 1,
+		}):Play()
+	end)
+end
+
+function HUDController.Start()
+	buildGui()
+	refresh()
+
+	-- Любой атрибут поменялся (сервер обновил данные) — перерисовать
+	player.AttributeChanged:Connect(refresh)
+
+	Remotes.Event("LevelUp").OnClientEvent:Connect(function(newLevel)
+		if type(newLevel) == "number" then
+			showLevelUp(newLevel)
+		end
+	end)
+end
+
+return HUDController
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts", "Controllers"}, "ModuleScript", "AtmosphereController", [====[
+-- NEON: ZERO — AtmosphereController
+-- Где лежит: StarterPlayer > StarterPlayerScripts > Controllers > AtmosphereController (ModuleScript)
+--
+-- Дождь вокруг камеры. Он создаётся только на клиенте и только рядом с игроком,
+-- а не над всей картой, поэтому почти не нагружает телефон.
+
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local AtmosphereController = {}
+
+local RAIN_HEIGHT = 45
+local IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+
+local function createRain()
+	local emitterPart = Instance.new("Part")
+	emitterPart.Name = "NZ_Rain"
+	emitterPart.Anchored = true
+	emitterPart.CanCollide = false
+	emitterPart.CanQuery = false
+	emitterPart.CanTouch = false
+	emitterPart.CastShadow = false
+	emitterPart.Transparency = 1
+	emitterPart.Size = Vector3.new(110, 1, 110)
+	emitterPart.Parent = workspace.CurrentCamera
+
+	local rain = Instance.new("ParticleEmitter")
+	rain.Name = "Rain"
+	rain.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	rain.EmissionDirection = Enum.NormalId.Bottom
+	rain.Orientation = Enum.ParticleOrientation.VelocityParallel
+	rain.Color = ColorSequence.new(Color3.fromRGB(170, 190, 255))
+	rain.LightEmission = 0.6
+	rain.Transparency = NumberSequence.new(0.35)
+	rain.Size = NumberSequence.new(0.12)
+	rain.Lifetime = NumberRange.new(0.9, 1)
+	rain.Speed = NumberRange.new(85, 95)
+	rain.SpreadAngle = Vector2.new(3, 3)
+	rain.Rate = if IS_MOBILE then 220 else 550
+	pcall(function()
+		rain.Squash = NumberSequence.new(3) -- вытягивает капли в полоски
+	end)
+	rain.Parent = emitterPart
+
+	RunService.RenderStepped:Connect(function()
+		local camera = workspace.CurrentCamera
+		if camera then
+			emitterPart.CFrame = CFrame.new(camera.CFrame.Position + Vector3.new(0, RAIN_HEIGHT, 0))
+		end
+	end)
+end
+
+function AtmosphereController.Start()
+	createRain()
+end
+
+return AtmosphereController
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts", "Controllers"}, "ModuleScript", "CombatController", [====[
+-- NEON: ZERO — CombatController
+-- Где лежит: StarterPlayer > StarterPlayerScripts > Controllers > CombatController (ModuleScript)
+--
+-- Клиентская часть боя:
+--   • удар: ЛКМ / кнопка «Удар» на телефоне / R2 на геймпаде;
+--   • рывок: Q / кнопка «Рывок» / B на геймпаде;
+--   • взмах катаны, след удара, искры, цифры урона, награда, красная вспышка при попадании.
+-- Урон здесь НЕ считается: клиент только сообщает серверу «ударил» и рисует эффекты.
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ContextActionService = game:GetService("ContextActionService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Debris = game:GetService("Debris")
+
+local Shared = ReplicatedStorage:WaitForChild("Shared")
+local Config = require(Shared:WaitForChild("Config"))
+local ItemDatabase = require(Shared:WaitForChild("ItemDatabase"))
+local Remotes = require(Shared:WaitForChild("Remotes"))
+
+local player = Players.LocalPlayer
+local COMBAT = Config.Combat
+
+local PINK = Color3.fromHex("FF2E97")
+local CYAN = Color3.fromHex("00E5FF")
+local YELLOW = Color3.fromRGB(255, 220, 80)
+local WHITE = Color3.fromRGB(255, 255, 255)
+
+local CombatController = {}
+
+local attackRemote
+local lastAttack = 0
+local combo = 0
+local lastDash = 0
+local baseGripC0 = setmetatable({}, { __mode = "k" })
+local screenFlash
+
+---------------------------------------------------------------------
+-- Вспомогательное
+---------------------------------------------------------------------
+
+local function getCharacterParts()
+	local character = player.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if humanoid and root and humanoid.Health > 0 then
+		return character, humanoid, root
+	end
+	return nil
+end
+
+local function attackCooldown()
+	local weapon = ItemDatabase.GetWeapon("katana_neon_basic")
+	return 1 / weapon.AttackSpeed
+end
+
+local function effectPart(position)
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanCollide = false
+	part.CanQuery = false
+	part.CanTouch = false
+	part.CastShadow = false
+	part.Transparency = 1
+	part.Size = Vector3.new(0.2, 0.2, 0.2)
+	part.CFrame = CFrame.new(position)
+	part.Parent = workspace.CurrentCamera -- видно только этому игроку
+	return part
+end
+
+---------------------------------------------------------------------
+-- Эффекты
+---------------------------------------------------------------------
+
+local function swingKatana(character, step)
+	local katanaHand = character:FindFirstChild("RightHand") or character:FindFirstChild("Right Arm")
+	local grip = katanaHand and katanaHand:FindFirstChild("KatanaGrip")
+	if not grip then
+		return
+	end
+	local base = baseGripC0[grip]
+	if not base then
+		base = grip.C0
+		baseGripC0[grip] = base
+	end
+
+	local fromAngles, toAngles
+	if step == 1 then
+		fromAngles, toAngles = CFrame.Angles(0, math.rad(75), 0), CFrame.Angles(0, math.rad(-85), 0)
+	elseif step == 2 then
+		fromAngles, toAngles = CFrame.Angles(0, math.rad(-85), 0), CFrame.Angles(0, math.rad(75), 0)
+	else
+		fromAngles, toAngles = CFrame.Angles(math.rad(85), 0, 0), CFrame.Angles(math.rad(-45), 0, 0)
+	end
+
+	grip.C0 = base * fromAngles
+	local swing = TweenService:Create(grip, TweenInfo.new(0.12, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		C0 = base * toAngles,
+	})
+	swing:Play()
+	swing.Completed:Once(function()
+		TweenService:Create(grip, TweenInfo.new(0.18), { C0 = base }):Play()
+	end)
+end
+
+local function slashTrail(root, step)
+	local look = root.CFrame.LookVector
+	local position = root.Position + look * 3.5 + Vector3.new(0, 0.6, 0)
+
+	local disc = Instance.new("Part")
+	disc.Shape = Enum.PartType.Cylinder
+	disc.Material = Enum.Material.Neon
+	disc.Color = if step == 3 then CYAN else PINK
+	disc.Transparency = 0.55
+	disc.Anchored = true
+	disc.CanCollide = false
+	disc.CanQuery = false
+	disc.CanTouch = false
+	disc.CastShadow = false
+
+	local size = if step == 3 then 9 else 7
+	disc.Size = Vector3.new(0.05, size * 0.7, size * 0.7)
+	if step == 3 then
+		-- вертикальный удар: диск в плоскости «вперёд-вверх»
+		disc.CFrame = CFrame.new(position) * (root.CFrame - root.Position)
+	else
+		-- горизонтальный удар: диск лежит плашмя
+		disc.CFrame = CFrame.new(position) * CFrame.Angles(0, 0, math.rad(90))
+	end
+	disc.Parent = workspace.CurrentCamera
+
+	TweenService:Create(disc, TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(0.05, size, size),
+		Transparency = 1,
+	}):Play()
+	Debris:AddItem(disc, 0.25)
+end
+
+local function sparks(position, color)
+	local part = effectPart(position)
+	local attachment = Instance.new("Attachment")
+	attachment.Parent = part
+
+	local emitter = Instance.new("ParticleEmitter")
+	emitter.Texture = "rbxasset://textures/particles/sparkles_main.dds"
+	emitter.Color = ColorSequence.new(color)
+	emitter.LightEmission = 1
+	emitter.Size = NumberSequence.new(0.4, 0)
+	emitter.Lifetime = NumberRange.new(0.15, 0.3)
+	emitter.Speed = NumberRange.new(14, 26)
+	emitter.SpreadAngle = Vector2.new(180, 180)
+	emitter.Rate = 0
+	emitter.Parent = attachment
+	emitter:Emit(12)
+
+	Debris:AddItem(part, 0.6)
+end
+
+local function floatingText(position, text, color, textSize, duration)
+	local jitter = Vector3.new(math.random(-10, 10) / 10, 0, math.random(-10, 10) / 10)
+	local part = effectPart(position + jitter)
+
+	local gui = Instance.new("BillboardGui")
+	gui.Size = UDim2.fromOffset(260, 50)
+	gui.AlwaysOnTop = true
+	gui.LightInfluence = 0
+	gui.Adornee = part
+	gui.Parent = part
+
+	local label = Instance.new("TextLabel")
+	label.BackgroundTransparency = 1
+	label.Size = UDim2.fromScale(1, 1)
+	label.Font = Enum.Font.GothamBlack
+	label.Text = text
+	label.TextSize = textSize
+	label.TextColor3 = color
+	label.TextStrokeTransparency = 0.2
+	label.TextStrokeColor3 = Color3.fromRGB(11, 8, 32)
+	label.Parent = gui
+
+	TweenService:Create(gui, TweenInfo.new(duration, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		StudsOffset = Vector3.new(0, 3, 0),
+	}):Play()
+	TweenService:Create(label, TweenInfo.new(duration * 0.5, Enum.EasingStyle.Linear, Enum.EasingDirection.In, 0, false, duration * 0.5), {
+		TextTransparency = 1,
+		TextStrokeTransparency = 1,
+	}):Play()
+	Debris:AddItem(part, duration + 0.1)
+end
+
+local function onCombatFX(info)
+	if type(info) ~= "table" or typeof(info.Position) ~= "Vector3" then
+		return
+	end
+	if info.Kind == "hit" then
+		local crit = info.Crit == true
+		sparks(info.Position, if crit then YELLOW else PINK)
+		floatingText(info.Position, tostring(info.Damage) .. (if crit then "!" else ""), if crit then YELLOW else WHITE, if crit then 30 else 22, 0.8)
+	elseif info.Kind == "reward" then
+		floatingText(
+			info.Position + Vector3.new(0, 3, 0),
+			("+%d кр.   +%d XP"):format(info.Credits or 0, info.XP or 0),
+			CYAN,
+			22,
+			1.6
+		)
+	end
+end
+
+---------------------------------------------------------------------
+-- Действия
+---------------------------------------------------------------------
+
+local function attack()
+	local character, _, root = getCharacterParts()
+	if not character then
+		return
+	end
+	local now = os.clock()
+	if now - lastAttack < attackCooldown() then
+		return
+	end
+	combo = if now - lastAttack <= COMBAT.ComboWindow then combo % 3 + 1 else 1
+	lastAttack = now
+
+	attackRemote:FireServer()
+	swingKatana(character, combo)
+	slashTrail(root, combo)
+end
+
+local function dash()
+	local _, humanoid, root = getCharacterParts()
+	if not root then
+		return
+	end
+	local now = os.clock()
+	if now - lastDash < COMBAT.DashCooldown then
+		return
+	end
+	lastDash = now
+
+	local direction = humanoid.MoveDirection
+	if direction.Magnitude < 0.1 then
+		direction = root.CFrame.LookVector
+	end
+	direction = Vector3.new(direction.X, 0, direction.Z)
+	if direction.Magnitude < 0.01 then
+		return
+	end
+	direction = direction.Unit
+
+	local attachment = root:FindFirstChild("RootAttachment")
+	if not attachment then
+		attachment = Instance.new("Attachment")
+		attachment.Name = "RootAttachment"
+		attachment.Parent = root
+	end
+
+	-- Персонажем управляет клиент, поэтому рывок сразу виден всем
+	local velocity = Instance.new("LinearVelocity")
+	velocity.Attachment0 = attachment
+	velocity.RelativeTo = Enum.ActuatorRelativeTo.World
+	velocity.VectorVelocity = direction * COMBAT.DashSpeed
+	velocity.MaxForce = 1e6
+	velocity.Parent = root
+	Debris:AddItem(velocity, COMBAT.DashDuration)
+
+	-- Короткий неоновый след
+	local trail = effectPart(root.Position)
+	trail.Transparency = 0.5
+	trail.Material = Enum.Material.Neon
+	trail.Color = CYAN
+	trail.Size = Vector3.new(2, 4, 2)
+	TweenService:Create(trail, TweenInfo.new(0.3), { Transparency = 1, Size = Vector3.new(0.5, 4, 0.5) }):Play()
+	Debris:AddItem(trail, 0.35)
+end
+
+local function onAction(actionName, inputState)
+	if inputState ~= Enum.UserInputState.Begin then
+		return Enum.ContextActionResult.Pass
+	end
+	if actionName == "NZ_Attack" then
+		attack()
+	elseif actionName == "NZ_Dash" then
+		dash()
+	end
+	return Enum.ContextActionResult.Pass
+end
+
+---------------------------------------------------------------------
+-- Интерфейс: красная вспышка при уроне и подсказка по управлению
+---------------------------------------------------------------------
+
+local function buildScreenGui()
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "NeonCombat"
+	gui.ResetOnSpawn = false
+	gui.IgnoreGuiInset = true
+
+	screenFlash = Instance.new("Frame")
+	screenFlash.Name = "HurtFlash"
+	screenFlash.Size = UDim2.fromScale(1, 1)
+	screenFlash.BackgroundColor3 = Color3.fromRGB(255, 30, 60)
+	screenFlash.BackgroundTransparency = 1
+	screenFlash.BorderSizePixel = 0
+	screenFlash.Parent = gui
+
+	local hint = Instance.new("TextLabel")
+	hint.Name = "ControlsHint"
+	hint.AnchorPoint = Vector2.new(0.5, 1)
+	hint.Position = UDim2.new(0.5, 0, 1, -24)
+	hint.Size = UDim2.fromOffset(520, 28)
+	hint.BackgroundColor3 = Color3.fromHex("0B0820")
+	hint.BackgroundTransparency = 0.3
+	hint.Font = Enum.Font.GothamBold
+	hint.TextSize = 15
+	hint.TextColor3 = Color3.fromHex("C9D6E8")
+	hint.Text = if UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+		then "Кнопка «Удар» — атака  ·  «Рывок» — уклонение"
+		else "ЛКМ — удар (3 подряд = комбо)  ·  Q — рывок"
+	hint.Parent = gui
+
+	gui.Parent = player:WaitForChild("PlayerGui")
+
+	task.delay(20, function()
+		TweenService:Create(hint, TweenInfo.new(1), { TextTransparency = 1, BackgroundTransparency = 1 }):Play()
+	end)
+end
+
+local function watchHealth(character)
+	local humanoid = character:WaitForChild("Humanoid", 10)
+	if not humanoid then
+		return
+	end
+	local lastHealth = humanoid.Health
+	humanoid.HealthChanged:Connect(function(health)
+		if health < lastHealth - 0.5 and screenFlash then
+			screenFlash.BackgroundTransparency = 0.6
+			TweenService:Create(screenFlash, TweenInfo.new(0.35), { BackgroundTransparency = 1 }):Play()
+		end
+		lastHealth = health
+	end)
+end
+
+---------------------------------------------------------------------
+-- Жизненный цикл
+---------------------------------------------------------------------
+
+function CombatController.Start()
+	attackRemote = Remotes.Event("Attack")
+	Remotes.Event("CombatFX").OnClientEvent:Connect(onCombatFX)
+
+	buildScreenGui()
+
+	ContextActionService:BindAction("NZ_Attack", onAction, true, Enum.UserInputType.MouseButton1, Enum.KeyCode.ButtonR2)
+	ContextActionService:SetTitle("NZ_Attack", "Удар")
+	ContextActionService:SetPosition("NZ_Attack", UDim2.new(1, -150, 1, -150))
+
+	ContextActionService:BindAction("NZ_Dash", onAction, true, Enum.KeyCode.Q, Enum.KeyCode.ButtonB)
+	ContextActionService:SetTitle("NZ_Dash", "Рывок")
+	ContextActionService:SetPosition("NZ_Dash", UDim2.new(1, -220, 1, -90))
+
+	player.CharacterAdded:Connect(watchHealth)
+	if player.Character then
+		task.spawn(watchHealth, player.Character)
+	end
+end
+
+return CombatController
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts", "Controllers"}, "ModuleScript", "DevController", [====[
+-- NEON: ZERO — DevController
+-- Где лежит: StarterPlayer > StarterPlayerScripts > Controllers > DevController (ModuleScript)
+--
+-- Горячие клавиши для тестов. Работают только в Roblox Studio.
+-- F-клавиши не используем: их перехватывает сама Studio (F5, F8) и консоль (F9).
+-- Клиент лишь называет команду — сколько дать, решает сервер (DevService).
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+
+local DevController = {}
+
+local KEYS = {
+	[Enum.KeyCode.K] = "credits",
+	[Enum.KeyCode.L] = "xp",
+	[Enum.KeyCode.J] = "spend",
+	[Enum.KeyCode.H] = "save",
+}
+
+function DevController.Start()
+	if not RunService:IsStudio() then
+		return
+	end
+
+	local Remotes = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Remotes"))
+	local remote = Remotes.Event("DevCommand")
+
+	UserInputService.InputBegan:Connect(function(input, gameProcessed)
+		if gameProcessed then
+			return
+		end
+		local command = KEYS[input.KeyCode]
+		if command then
+			remote:FireServer(command)
+		end
+	end)
+
+	print("[Dev] K +кредиты · L +XP · J потратить · H сохранить")
+end
+
+return DevController
+]====])
+
+install({"ServerScriptService"}, "Script", "Main", [====[
+-- NEON: ZERO — Main (сервер)
+-- Где лежит: ServerScriptService > Main (Script)
+--
+-- Единственный серверный Script. Запускает все сервисы по порядку:
+--   1) require всех модулей
+--   2) Init() у каждого — подключиться друг к другу, создать Remotes
+--   3) Start() у каждого — начать работу (слушать игроков, циклы)
+-- Новый сервис: положи ModuleScript в папку Services и добавь имя в ORDER.
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ServerScriptService = game:GetService("ServerScriptService")
+
+local Config = require(ReplicatedStorage:WaitForChild("Shared"):WaitForChild("Config"))
+local ServicesFolder = ServerScriptService:WaitForChild("Services")
+
+-- Порядок важен: DataService первым, остальные от него зависят
+local ORDER = {
+	"DataService",
+	"EconomyService",
+	"NPCService",
+	"CombatService",
+	"CharacterService",
+	"DevService",
+}
+
+local services = {}
+
+for _, name in ipairs(ORDER) do
+	local module = ServicesFolder:FindFirstChild(name)
+	if not module then
+		warn(("[Main] Сервис %s не найден в ServerScriptService.Services"):format(name))
+		continue
+	end
+	local ok, result = pcall(require, module)
+	if ok then
+		services[name] = result
+	else
+		warn(("[Main] Ошибка загрузки %s: %s"):format(name, tostring(result)))
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local service = services[name]
+	if service and service.Init then
+		local ok, err = pcall(service.Init)
+		if not ok then
+			warn(("[Main] %s.Init упал: %s"):format(name, tostring(err)))
+		end
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local service = services[name]
+	if service and service.Start then
+		task.spawn(function()
+			local ok, err = pcall(service.Start)
+			if not ok then
+				warn(("[Main] %s.Start упал: %s"):format(name, tostring(err)))
+			end
+		end)
+	end
+end
+
+print(("[NEON: ZERO] Сервер запущен, версия %s"):format(Config.Version))
+]====])
+
+install({"StarterPlayer", "StarterPlayerScripts"}, "LocalScript", "ClientMain", [====[
+-- NEON: ZERO — ClientMain (клиент)
+-- Где лежит: StarterPlayer > StarterPlayerScripts > ClientMain (LocalScript)
+--
+-- Единственный LocalScript. Запускает контроллеры из папки Controllers
+-- (лежит рядом, в StarterPlayerScripts) так же, как Main запускает сервисы:
+-- сначала Init() у всех, потом Start().
+
+local controllersFolder = script.Parent:WaitForChild("Controllers")
+
+local ORDER = {
+	"HUDController",
+	"AtmosphereController",
+	"CombatController",
+	"DevController",
+}
+
+local controllers = {}
+
+for _, name in ipairs(ORDER) do
+	local module = controllersFolder:WaitForChild(name, 10)
+	if not module then
+		warn(("[ClientMain] Контроллер %s не найден"):format(name))
+		continue
+	end
+	local ok, result = pcall(require, module)
+	if ok then
+		controllers[name] = result
+	else
+		warn(("[ClientMain] Ошибка загрузки %s: %s"):format(name, tostring(result)))
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local controller = controllers[name]
+	if controller and controller.Init then
+		local ok, err = pcall(controller.Init)
+		if not ok then
+			warn(("[ClientMain] %s.Init упал: %s"):format(name, tostring(err)))
+		end
+	end
+end
+
+for _, name in ipairs(ORDER) do
+	local controller = controllers[name]
+	if controller and controller.Start then
+		task.spawn(function()
+			local ok, err = pcall(controller.Start)
+			if not ok then
+				warn(("[ClientMain] %s.Start упал: %s"):format(name, tostring(err)))
+			end
+		end)
+	end
+end
+]====])
+
+-- ===================================================================
+-- Строительство района Neon Market и ночное освещение
+-- ===================================================================
+do
+	local Lighting = game:GetService("Lighting")
+	local rng = Random.new(2089) -- одно и то же число = один и тот же город при каждой установке
+
+	local PINK = Color3.fromHex("FF2E97")
+	local CYAN = Color3.fromHex("00E5FF")
+	local VIOLET = Color3.fromHex("9B5CFF")
+	local RED = Color3.fromHex("FF3B3B")
+	local AMBER = Color3.fromRGB(255, 176, 60)
+	local NEONS = { PINK, CYAN, VIOLET, RED, AMBER }
+
+	local STREET_LENGTH = 300 -- от z = -150 до z = 150
+	local ROAD_HALF = 14 -- ширина дороги 28
+	local FACADE_X = 22 -- фасады зданий стоят на x = ±22
+	local START_Z, END_Z = -150, 150
+
+	local old = workspace:FindFirstChild("NeonMarket")
+	if old then
+		old:Destroy()
+	end
+
+	local map = Instance.new("Model")
+	map.Name = "NeonMarket"
+
+	local function folder(name)
+		local f = Instance.new("Folder")
+		f.Name = name
+		f.Parent = map
+		return f
+	end
+	local streetFolder = folder("Street")
+	local buildingsFolder = folder("Buildings")
+	local propsFolder = folder("Props")
+	local skylineFolder = folder("Skyline")
+	local boundsFolder = folder("Boundaries")
+	local spawnsFolder = folder("EnemySpawns")
+
+	local function part(parent, props)
+		local p = Instance.new("Part")
+		p.Anchored = true
+		p.TopSurface = Enum.SurfaceType.Smooth
+		p.BottomSurface = Enum.SurfaceType.Smooth
+		for key, value in pairs(props) do
+			p[key] = value
+		end
+		p.Parent = parent
+		return p
+	end
+
+	local function light(parent, color, range, brightness)
+		local l = Instance.new("PointLight")
+		l.Color = color
+		l.Range = range
+		l.Brightness = brightness
+		l.Shadows = false
+		l.Parent = parent
+		return l
+	end
+
+	local function surfaceText(target, face, text, color, pixelsPerStud)
+		local gui = Instance.new("SurfaceGui")
+		gui.Face = face
+		gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+		gui.PixelsPerStud = pixelsPerStud or 40
+		gui.LightInfluence = 0
+		gui.Brightness = 2.5
+		gui.Parent = target
+
+		local label = Instance.new("TextLabel")
+		label.BackgroundTransparency = 1
+		label.Size = UDim2.fromScale(1, 1)
+		label.Font = Enum.Font.GothamBlack
+		label.TextScaled = true
+		label.Text = text
+		label.TextColor3 = color
+		label.Parent = gui
+
+		local stroke = Instance.new("UIStroke")
+		stroke.Color = color
+		stroke.Transparency = 0.6
+		stroke.Thickness = 2
+		stroke.Parent = label
+
+		local padding = Instance.new("UIPadding")
+		padding.PaddingLeft = UDim.new(0.04, 0)
+		padding.PaddingRight = UDim.new(0.04, 0)
+		padding.PaddingTop = UDim.new(0.08, 0)
+		padding.PaddingBottom = UDim.new(0.08, 0)
+		padding.Parent = label
+		return gui
+	end
+
+	local function vertical(text)
+		local chars = {}
+		for _, code in utf8.codes(text) do
+			table.insert(chars, utf8.char(code))
+		end
+		return table.concat(chars, "\n")
+	end
+
+	-- ------------------------------------------------------------------
+	-- Земля и улица
+	-- ------------------------------------------------------------------
+	local baseplate = workspace:FindFirstChild("Baseplate")
+	if baseplate and baseplate:IsA("BasePart") then
+		baseplate.Color = Color3.fromRGB(16, 14, 24)
+		baseplate.Material = Enum.Material.Asphalt
+		for _, child in ipairs(baseplate:GetChildren()) do
+			if child:IsA("Texture") or child:IsA("Decal") then
+				child:Destroy()
+			end
+		end
+	end
+
+	-- Мокрый асфальт: гладкий и слегка отражающий
+	part(streetFolder, {
+		Name = "Road",
+		Size = Vector3.new(ROAD_HALF * 2, 0.2, STREET_LENGTH),
+		Position = Vector3.new(0, 0.1, 0),
+		Color = Color3.fromRGB(22, 20, 32),
+		Material = Enum.Material.SmoothPlastic,
+		Reflectance = 0.22,
+	})
+
+	for _, side in ipairs({ -1, 1 }) do
+		part(streetFolder, {
+			Name = "Sidewalk",
+			Size = Vector3.new(FACADE_X - ROAD_HALF, 0.6, STREET_LENGTH),
+			Position = Vector3.new(side * (ROAD_HALF + FACADE_X) / 2, 0.3, 0),
+			Color = Color3.fromRGB(46, 40, 62),
+			Material = Enum.Material.Concrete,
+		})
+		-- Неоновый бордюр
+		part(streetFolder, {
+			Name = "CurbNeon",
+			Size = Vector3.new(0.2, 0.12, STREET_LENGTH),
+			Position = Vector3.new(side * ROAD_HALF, 0.62, 0),
+			Color = if side < 0 then PINK else CYAN,
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+			CastShadow = false,
+		})
+	end
+
+	-- Разметка
+	for z = START_Z + 6, END_Z - 6, 12 do
+		part(streetFolder, {
+			Name = "LaneMark",
+			Size = Vector3.new(0.4, 0.05, 5),
+			Position = Vector3.new(0, 0.22, z),
+			Color = Color3.fromRGB(150, 150, 175),
+			Material = Enum.Material.SmoothPlastic,
+			CanCollide = false,
+			CastShadow = false,
+		})
+	end
+
+	-- ------------------------------------------------------------------
+	-- Здания вдоль улицы
+	-- ------------------------------------------------------------------
+	local GROUND_SIGNS = {
+		{ "ДОК САЙФЕР · РИПЕРДОК", CYAN },
+		{ "НЕОН-РАМЕН 24/7", PINK },
+		{ "БАР «СИНИЙ ЛОТОС»", VIOLET },
+		{ "ОРУЖИЕ · ПАТРОНЫ", RED },
+		{ "КАРАОКЕ «ЭХО»", PINK },
+		{ "ХРОМ И КОСТИ", AMBER },
+		{ "ЧИПЫ · ДЕКИ · ПРОШИВКИ", CYAN },
+		{ "ЛОМБАРД", AMBER },
+		{ "ТАТУ-НЕОН", VIOLET },
+		{ "ЛАПША У ДЖИНА", RED },
+		{ "ПИКСЕЛЬ-ОТЕЛЬ", CYAN },
+		{ "ИМПЛАНТЫ ДЁШЕВО", PINK },
+		{ "КИБЕР-ЧАЙ", VIOLET },
+		{ "ЗАПЧАСТИ", AMBER },
+	}
+	local VERTICAL_SIGNS = { "РАМЕН", "НЕОН", "БАР", "ХРОМ", "ОТЕЛЬ", "ЧИПЫ", "ТАТУ", "KAPRI", "САКЭ", "ДОК" }
+	local BUILDING_COLORS = {
+		Color3.fromRGB(28, 24, 40),
+		Color3.fromRGB(36, 30, 50),
+		Color3.fromRGB(24, 27, 40),
+		Color3.fromRGB(40, 28, 44),
+	}
+
+	local groundSignIndex, verticalIndex = 1, 1
+	local hologramPlaced = false
+
+	for _, side in ipairs({ -1, 1 }) do
+		local streetFace = if side > 0 then Enum.NormalId.Left else Enum.NormalId.Right
+		local outward = -side -- направление от фасада к улице по X
+		local z = START_Z + 18 -- место под ворота района
+
+		while z < END_Z - 6 do
+			local width = rng:NextInteger(20, 34)
+			if z + width > END_Z then
+				break
+			end
+			local height = rng:NextInteger(40, 130)
+			local depth = 30
+			local centerZ = z + width / 2
+
+			local building = Instance.new("Model")
+			building.Name = "Building"
+			building.Parent = buildingsFolder
+
+			part(building, {
+				Name = "Block",
+				Size = Vector3.new(depth, height, width),
+				Position = Vector3.new(side * (FACADE_X + depth / 2), height / 2, centerZ),
+				Color = BUILDING_COLORS[rng:NextInteger(1, #BUILDING_COLORS)],
+				Material = if rng:NextNumber() < 0.5 then Enum.Material.Concrete else Enum.Material.Metal,
+			})
+
+			-- Окна: светящиеся полосы по этажам
+			local windowColor = NEONS[rng:NextInteger(1, #NEONS)]:Lerp(Color3.fromRGB(20, 16, 40), 0.65)
+			for y = 14, height - 6, 7 do
+				if rng:NextNumber() < 0.7 then
+					part(building, {
+						Name = "Windows",
+						Size = Vector3.new(0.3, 1.4, width - 4),
+						Position = Vector3.new(side * FACADE_X + outward * 0.15, y, centerZ),
+						Color = windowColor,
+						Material = Enum.Material.Neon,
+						CanCollide = false,
+						CastShadow = false,
+					})
+				end
+			end
+
+			-- Дверь
+			part(building, {
+				Name = "Door",
+				Size = Vector3.new(0.3, 7, 5),
+				Position = Vector3.new(side * FACADE_X + outward * 0.15, 4.1, centerZ),
+				Color = Color3.fromRGB(8, 6, 14),
+				Material = Enum.Material.SmoothPlastic,
+				CanCollide = false,
+			})
+
+			-- Вывеска над входом
+			local signData = GROUND_SIGNS[(groundSignIndex - 1) % #GROUND_SIGNS + 1]
+			groundSignIndex += 1
+			local signLength = math.min(width - 4, 18)
+			local sign = part(building, {
+				Name = "Sign",
+				Size = Vector3.new(0.4, 3, signLength),
+				Position = Vector3.new(side * FACADE_X + outward * 0.4, 9.5, centerZ),
+				Color = Color3.fromRGB(12, 10, 20),
+				Material = Enum.Material.SmoothPlastic,
+				CanCollide = false,
+			})
+			surfaceText(sign, streetFace, signData[1], signData[2], 30)
+			light(sign, signData[2], 16, 1.6)
+			for _, dy in ipairs({ -1.6, 1.6 }) do
+				part(building, {
+					Name = "SignNeon",
+					Size = Vector3.new(0.2, 0.15, signLength),
+					Position = Vector3.new(side * FACADE_X + outward * 0.6, 9.5 + dy, centerZ),
+					Color = signData[2],
+					Material = Enum.Material.Neon,
+					CanCollide = false,
+					CastShadow = false,
+				})
+			end
+
+			-- Вертикальная вывеска на углу здания
+			if rng:NextNumber() < 0.65 and height > 45 then
+				local word = VERTICAL_SIGNS[(verticalIndex - 1) % #VERTICAL_SIGNS + 1]
+				verticalIndex += 1
+				local color = NEONS[rng:NextInteger(1, #NEONS)]
+				local signHeight = math.min(4 + utf8.len(word) * 3, height - 20)
+				local vSign = part(building, {
+					Name = "VerticalSign",
+					Size = Vector3.new(4, signHeight, 0.8),
+					Position = Vector3.new(side * FACADE_X + outward * 2, 16 + signHeight / 2, z + 1.5),
+					Color = Color3.fromRGB(14, 10, 22),
+					Material = Enum.Material.SmoothPlastic,
+					CanCollide = false,
+				})
+				surfaceText(vSign, Enum.NormalId.Front, vertical(word), color, 25)
+				surfaceText(vSign, Enum.NormalId.Back, vertical(word), color, 25)
+			end
+
+			-- Огромная голограмма-реклама на одном высоком здании
+			if not hologramPlaced and height >= 95 and side > 0 then
+				hologramPlaced = true
+				local holo = part(building, {
+					Name = "Hologram",
+					Size = Vector3.new(0.5, 18, math.min(width - 2, 30)),
+					Position = Vector3.new(side * FACADE_X + outward * 1.5, height - 22, centerZ),
+					Color = CYAN,
+					Material = Enum.Material.Glass,
+					Transparency = 0.75,
+					CanCollide = false,
+					CastShadow = false,
+				})
+				surfaceText(holo, streetFace, "KAPRI\nТЫ — ЭТО ТВОЙ ХРОМ", CYAN, 20)
+			end
+
+			-- Неоновая полоса по краю крыши
+			part(building, {
+				Name = "RoofNeon",
+				Size = Vector3.new(0.3, 0.4, width),
+				Position = Vector3.new(side * FACADE_X + outward * 0.15, height - 0.2, centerZ),
+				Color = NEONS[rng:NextInteger(1, #NEONS)],
+				Material = Enum.Material.Neon,
+				CanCollide = false,
+				CastShadow = false,
+			})
+
+			z += width + rng:NextInteger(2, 6) -- переулок
+		end
+	end
+
+	-- ------------------------------------------------------------------
+	-- Ворота района
+	-- ------------------------------------------------------------------
+	local gateZ = START_Z + 12
+	for _, side in ipairs({ -1, 1 }) do
+		part(propsFolder, {
+			Name = "GatePillar",
+			Size = Vector3.new(3, 24, 3),
+			Position = Vector3.new(side * 17, 12, gateZ),
+			Color = Color3.fromRGB(30, 28, 40),
+			Material = Enum.Material.Metal,
+		})
+		part(propsFolder, {
+			Name = "GatePillarNeon",
+			Size = Vector3.new(0.3, 22, 0.3),
+			Position = Vector3.new(side * 17 - side * 1.6, 12, gateZ - 1.6),
+			Color = PINK,
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+			CastShadow = false,
+		})
+	end
+	part(propsFolder, {
+		Name = "GateBeam",
+		Size = Vector3.new(37, 3, 3),
+		Position = Vector3.new(0, 24, gateZ),
+		Color = Color3.fromRGB(30, 28, 40),
+		Material = Enum.Material.Metal,
+	})
+	local gateSign = part(propsFolder, {
+		Name = "GateSign",
+		Size = Vector3.new(26, 5, 0.6),
+		Position = Vector3.new(0, 19.5, gateZ),
+		Color = Color3.fromRGB(12, 10, 20),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+	})
+	surfaceText(gateSign, Enum.NormalId.Back, "NEON MARKET", PINK, 30)
+	surfaceText(gateSign, Enum.NormalId.Front, "NEON MARKET", PINK, 30)
+	light(gateSign, PINK, 24, 2)
+
+	-- ------------------------------------------------------------------
+	-- Фонари
+	-- ------------------------------------------------------------------
+	local lampIndex = 0
+	for lampZ = START_Z + 25, END_Z - 10, 30 do
+		lampIndex += 1
+		local side = if lampIndex % 2 == 0 then 1 else -1
+		local x = side * (ROAD_HALF + 1.5)
+		local lamp = Instance.new("Model")
+		lamp.Name = "StreetLamp"
+		lamp.Parent = propsFolder
+		part(lamp, {
+			Name = "Pole",
+			Size = Vector3.new(0.6, 14, 0.6),
+			Position = Vector3.new(x, 7.6, lampZ),
+			Color = Color3.fromRGB(35, 35, 45),
+			Material = Enum.Material.Metal,
+		})
+		part(lamp, {
+			Name = "Arm",
+			Size = Vector3.new(4, 0.4, 0.4),
+			Position = Vector3.new(x - side * 2, 14.4, lampZ),
+			Color = Color3.fromRGB(35, 35, 45),
+			Material = Enum.Material.Metal,
+		})
+		local head = part(lamp, {
+			Name = "Light",
+			Size = Vector3.new(2.2, 0.4, 1),
+			Position = Vector3.new(x - side * 3.6, 14.1, lampZ),
+			Color = Color3.fromRGB(190, 230, 255),
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+		})
+		light(head, Color3.fromRGB(150, 200, 255), 24, 1.4)
+	end
+
+	-- ------------------------------------------------------------------
+	-- Уличные ларьки и пар из люков
+	-- ------------------------------------------------------------------
+	local stallIndex = 0
+	for _, stallZ in ipairs({ -75, -20, 40, 95 }) do
+		stallIndex += 1
+		local side = if stallIndex % 2 == 0 then 1 else -1
+		local color = if stallIndex % 2 == 0 then CYAN else PINK
+		local stall = Instance.new("Model")
+		stall.Name = "Stall"
+		stall.Parent = propsFolder
+		part(stall, {
+			Name = "Counter",
+			Size = Vector3.new(2.5, 3, 6),
+			Position = Vector3.new(side * 18, 2.1, stallZ),
+			Color = Color3.fromRGB(45, 32, 40),
+			Material = Enum.Material.WoodPlanks,
+		})
+		local awning = part(stall, {
+			Name = "Awning",
+			Size = Vector3.new(4, 0.3, 7),
+			Position = Vector3.new(side * 18.5, 6.3, stallZ),
+			Color = color:Lerp(Color3.new(0, 0, 0), 0.4),
+			Material = Enum.Material.SmoothPlastic,
+		})
+		part(stall, {
+			Name = "AwningNeon",
+			Size = Vector3.new(0.2, 0.2, 7),
+			Position = Vector3.new(side * 18.5 - side * 2, 6.1, stallZ),
+			Color = color,
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+			CastShadow = false,
+		})
+		light(awning, AMBER, 12, 1.2)
+		for _, poleZ in ipairs({ -3, 3 }) do
+			part(stall, {
+				Name = "AwningPole",
+				Size = Vector3.new(0.25, 5.5, 0.25),
+				Position = Vector3.new(side * 16.6, 3.4, stallZ + poleZ),
+				Color = Color3.fromRGB(35, 35, 45),
+				Material = Enum.Material.Metal,
+			})
+		end
+	end
+
+	for _, ventZ in ipairs({ -60, 15, 85 }) do
+		local vent = part(propsFolder, {
+			Name = "SteamVent",
+			Size = Vector3.new(3, 0.1, 3),
+			Position = Vector3.new(if ventZ > 0 then 5 else -5, 0.25, ventZ),
+			Color = Color3.fromRGB(50, 50, 60),
+			Material = Enum.Material.DiamondPlate,
+			CanCollide = false,
+		})
+		local steam = Instance.new("ParticleEmitter")
+		steam.Texture = "rbxasset://textures/particles/smoke_main.dds"
+		steam.Color = ColorSequence.new(Color3.fromRGB(200, 180, 255))
+		steam.Transparency = NumberSequence.new({
+			NumberSequenceKeypoint.new(0, 1),
+			NumberSequenceKeypoint.new(0.2, 0.75),
+			NumberSequenceKeypoint.new(1, 1),
+		})
+		steam.Size = NumberSequence.new(2, 8)
+		steam.Lifetime = NumberRange.new(3, 5)
+		steam.Speed = NumberRange.new(3, 6)
+		steam.Rate = 5
+		steam.RotSpeed = NumberRange.new(-20, 20)
+		steam.EmissionDirection = Enum.NormalId.Top
+		steam.Parent = vent
+	end
+
+	-- ------------------------------------------------------------------
+	-- Далёкие небоскрёбы на фоне
+	-- ------------------------------------------------------------------
+	for _, side in ipairs({ -1, 1 }) do
+		for _ = 1, 14 do
+			local w = rng:NextInteger(20, 40)
+			local h = rng:NextInteger(90, 240)
+			local x = side * rng:NextInteger(85, 170)
+			local zPos = rng:NextInteger(-220, 220)
+			part(skylineFolder, {
+				Name = "Tower",
+				Size = Vector3.new(w, h, w),
+				Position = Vector3.new(x, h / 2, zPos),
+				Color = Color3.fromRGB(18, 16, 28),
+				Material = Enum.Material.Concrete,
+				CastShadow = false,
+				CanCollide = false,
+			})
+			part(skylineFolder, {
+				Name = "Beacon",
+				Size = Vector3.new(1, 1, 1),
+				Position = Vector3.new(x, h + 0.5, zPos),
+				Color = RED,
+				Material = Enum.Material.Neon,
+				CastShadow = false,
+				CanCollide = false,
+			})
+			if rng:NextNumber() < 0.5 then
+				part(skylineFolder, {
+					Name = "TowerNeon",
+					Size = Vector3.new(w + 0.4, 1, w + 0.4),
+					Position = Vector3.new(x, h * rng:NextNumber(0.5, 0.9), zPos),
+					Color = NEONS[rng:NextInteger(1, #NEONS)],
+					Material = Enum.Material.Neon,
+					CastShadow = false,
+					CanCollide = false,
+				})
+			end
+		end
+	end
+
+	-- ------------------------------------------------------------------
+	-- Невидимые стены по краям района
+	-- ------------------------------------------------------------------
+	local function wall(size, position)
+		part(boundsFolder, {
+			Name = "InvisibleWall",
+			Size = size,
+			Position = position,
+			Transparency = 1,
+			CanCollide = true,
+			CastShadow = false,
+		})
+	end
+	wall(Vector3.new(2, 120, STREET_LENGTH + 20), Vector3.new(-56, 60, 0))
+	wall(Vector3.new(2, 120, STREET_LENGTH + 20), Vector3.new(56, 60, 0))
+	wall(Vector3.new(114, 120, 2), Vector3.new(0, 60, START_Z - 6))
+	wall(Vector3.new(114, 120, 2), Vector3.new(0, 60, END_Z + 6))
+
+	-- ------------------------------------------------------------------
+	-- Точки появления врагов и игрока
+	-- ------------------------------------------------------------------
+	local ENEMY_SPAWNS = {
+		{ "rusty_dog", -7, -95 },
+		{ "rusty_dog", 7, -70 },
+		{ "rusty_dog", -6, -35 },
+		{ "rusty_dog", 6, -5 },
+		{ "rusty_brute", 0, 25 },
+		{ "rusty_dog", -7, 55 },
+		{ "rusty_dog", 7, 80 },
+		{ "rusty_brute", 0, 115 },
+	}
+	for i, info in ipairs(ENEMY_SPAWNS) do
+		local spawnPart = part(spawnsFolder, {
+			Name = ("Spawn_%02d_%s"):format(i, info[1]),
+			Size = Vector3.new(2, 1, 2),
+			Position = Vector3.new(info[2], 0.7, info[3]),
+			Transparency = 1,
+			CanCollide = false,
+			CanQuery = false,
+			CanTouch = false,
+		})
+		spawnPart:SetAttribute("Enemy", info[1])
+	end
+
+	local spawnFound = false
+	for _, child in ipairs(workspace:GetChildren()) do
+		if child:IsA("SpawnLocation") then
+			spawnFound = true
+			child.Size = Vector3.new(8, 0.4, 8)
+			child.CFrame = CFrame.new(0, 0.3, START_Z + 4)
+			child.Color = Color3.fromRGB(30, 24, 50)
+			child.Material = Enum.Material.SmoothPlastic
+		end
+	end
+	if not spawnFound then
+		local spawnLocation = Instance.new("SpawnLocation")
+		spawnLocation.Anchored = true
+		spawnLocation.Size = Vector3.new(8, 0.4, 8)
+		spawnLocation.CFrame = CFrame.new(0, 0.3, START_Z + 4)
+		spawnLocation.Color = Color3.fromRGB(30, 24, 50)
+		spawnLocation.Parent = workspace
+	end
+
+	map.Parent = workspace
+
+	-- ------------------------------------------------------------------
+	-- Освещение: вечная ночь, туман и свечение неона
+	-- ------------------------------------------------------------------
+	pcall(function()
+		Lighting.Technology = Enum.Technology.Future
+	end)
+	Lighting.ClockTime = 0
+	Lighting.Brightness = 1.5
+	Lighting.Ambient = Color3.fromRGB(38, 28, 64)
+	Lighting.OutdoorAmbient = Color3.fromRGB(60, 44, 100)
+	Lighting.EnvironmentDiffuseScale = 0.4
+	Lighting.EnvironmentSpecularScale = 1
+	Lighting.GlobalShadows = true
+
+	for _, child in ipairs(Lighting:GetChildren()) do
+		if child:IsA("Atmosphere") or child:IsA("PostEffect") then
+			child:Destroy()
+		end
+	end
+
+	local atmosphere = Instance.new("Atmosphere")
+	atmosphere.Density = 0.4
+	atmosphere.Offset = 0.15
+	atmosphere.Color = Color3.fromRGB(110, 70, 170)
+	atmosphere.Decay = Color3.fromRGB(40, 20, 80)
+	atmosphere.Glare = 0.3
+	atmosphere.Haze = 2
+	atmosphere.Parent = Lighting
+
+	local bloom = Instance.new("BloomEffect")
+	bloom.Intensity = 1.1
+	bloom.Size = 28
+	bloom.Threshold = 0.85
+	bloom.Parent = Lighting
+
+	local colorCorrection = Instance.new("ColorCorrectionEffect")
+	colorCorrection.Contrast = 0.12
+	colorCorrection.Saturation = 0.2
+	colorCorrection.TintColor = Color3.fromRGB(240, 228, 255)
+	colorCorrection.Parent = Lighting
+
+	print("[NEON: ZERO] Район Neon Market построен")
+end
+
+
+if recording then
+	pcall(function()
+		ChangeHistoryService:FinishRecording(recording, Enum.FinishRecordingOperation.Commit)
+	end)
+end
+print(("[NEON: ZERO] Демо установлено: скриптов %d. Нажми Play!"):format(count))
